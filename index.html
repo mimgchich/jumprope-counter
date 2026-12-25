@@ -105,12 +105,16 @@
         <div class="card">
           <h2>上傳影片分析</h2>
           <p class="muted">
-            影片僅在本機分析，不會上傳。計數時間窗為所選測驗秒數（預設從影片開頭起算前 N 秒；可設定起點秒數，可略過）。
+            影片僅在本機分析，不會上傳。<strong>預設分析整支影片</strong>（與 Muse Space 一致）；可選分析起點，並可勾選「限制為所選測驗秒數」。手機錄影備援仍只算錄影開始後的前 N 秒測驗時間。
           </p>
           <label for="videoFile">選擇 mp4 / mov / webm</label>
           <input type="file" id="videoFile" accept="video/mp4,video/quicktime,video/webm,video/*" />
           <label for="videoStartSec">分析起點（秒，可略過＝0）</label>
           <input type="number" id="videoStartSec" min="0" step="0.1" value="0" />
+          <label class="checkbox-row">
+            <input type="checkbox" id="limitAnalysisWindow" />
+            限制為所選測驗秒數（未勾選則分析整支影片）
+          </label>
           <label>畫面方向</label>
           <select id="rotationSelect">
             <option value="auto">自動偵測</option>
@@ -134,6 +138,7 @@
           <h2>分析結果</h2>
           <p>右腳（計分）：<strong id="resultRight">0</strong></p>
           <p>左腳（參考）：<strong id="resultLeft">0</strong></p>
+          <p id="resultAnalyzeMeta" class="status muted"></p>
           <button type="button" class="btn btn-secondary" id="btnManualReview">
             人工檢驗與匯出
           </button>
@@ -189,7 +194,8 @@
             <li>姿勢模型於背景載入，載入完成後可按「開始」；會以中文語音倒數並播放嗶聲。</li>
             <li>若相機無法使用，可用「手機錄影備援」或上傳既有影片，皆在本機分析。</li>
             <li>正式成績只看右腳成功；左腳與灰色／重啟預備跳等不計分。</li>
-            <li>影片分析可調方向；自動偵測若「不旋轉」分數 ≥ 0.55 則不建議改旋轉。</li>
+            <li>上傳影片預設分析整支；可勾選限制測驗秒數。手機錄影備援仍只算前 N 秒。</li>
+            <li>影片分析可調方向；自動偵測若「不旋轉」站正分數 ≥ 0.55 則鎖定不旋轉。</li>
             <li>人工檢驗可修正事件並匯出 JSON/CSV 診斷（不含影片與姓名）。</li>
           </ul>
         </div>

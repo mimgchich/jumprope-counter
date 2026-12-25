@@ -32,7 +32,11 @@ export function parseSensitivityText(text) {
   const lift = text.match(/抬腳門檻[：:\s]*([\d.]+)/);
   const wrist = text.match(/手腕容忍[：:\s]*([\d.]+)/);
   const conf = text.match(/最低信心[：:\s]*([\d.]+)/);
-  if (lift) out.liftThresholdPct = Number(lift[1]);
+  if (lift) {
+    let v = Number(lift[1]);
+    if (v > 1) v /= 100;
+    out.liftThresholdPct = v;
+  }
   if (wrist) out.wristToleranceSec = Number(wrist[1]);
   if (conf) {
     let c = Number(conf[1]);
@@ -75,6 +79,30 @@ function median(arr) {
   return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
 }
 
+const SMOOTH_HALF_WINDOW_SEC = 0.03;
+const ANKLE_PEAK_MIN_INTERVAL_SEC = 0.3;
+
+function medianSampleInterval(times) {
+  if (!times || times.length < 2) return 1 / 30;
+  const dts = [];
+  for (let i = 1; i < times.length; i++) {
+    const d = times[i] - times[i - 1];
+    if (d > 0 && d < 1) dts.push(d);
+  }
+  return dts.length ? median(dts) : 1 / 30;
+}
+
+/** 依取樣間隔換算平滑半徑（時間窗約 <= SMOOTH_HALF_WINDOW_SEC） */
+export function smoothRadiusForTimes(times, halfWindowSec = SMOOTH_HALF_WINDOW_SEC) {
+  const dt = medianSampleInterval(times);
+  if (dt <= 0) return 2;
+  const r = Math.round(halfWindowSec / dt);
+  if (dt <= 1 / 28) {
+    return Math.max(2, Math.min(r, 4));
+  }
+  return Math.max(0, Math.min(r, 4));
+}
+
 function smooth(values, radius = 2) {
   const out = [];
   for (let i = 0; i < values.length; i++) {
@@ -87,6 +115,26 @@ function smooth(values, radius = 2) {
       }
     }
     out.push(n ? sum / n : null);
+  }
+  return out;
+}
+
+function smoothSeriesByTime(values, times, halfWindowSec = SMOOTH_HALF_WINDOW_SEC) {
+  const radius = smoothRadiusForTimes(times, halfWindowSec);
+  return smooth(values, radius);
+}
+
+function filterPeaksMinInterval(peaks, minSec = ANKLE_PEAK_MIN_INTERVAL_SEC) {
+  if (!peaks.length) return peaks;
+  const sorted = [...peaks].sort((a, b) => a.time - b.time);
+  const out = [];
+  for (const p of sorted) {
+    if (!out.length || p.time - out[out.length - 1].time >= minSec) {
+      out.push(p);
+      continue;
+    }
+    const prev = out[out.length - 1];
+    if (p.liftHeight > prev.liftHeight) out[out.length - 1] = p;
   }
   return out;
 }
@@ -156,7 +204,7 @@ function buildWristRhythm(frames) {
     else energy.push(Math.hypot(cx - prev.cx, cy - prev.cy));
     prev = { cx, cy };
   }
-  const sm = smooth(energy, 2);
+  const sm = smoothSeriesByTime(energy, times, SMOOTH_HALF_WINDOW_SEC);
   const base = median(sm) * 0.5;
   const peaks = findPeaks(sm, times, Math.max(base, 0.002));
   return { sm, peaks };
@@ -175,16 +223,20 @@ function localValley(series, center, radius = 8) {
 function footPeaks(frames, ankleIndex, hipIndex, liftThresh) {
   const times = frames.map((f) => f.t);
   const lifts = frames.map((f) => footLift(f, ankleIndex, hipIndex));
-  const sm = smooth(lifts.map((v) => v ?? 0));
+  const sm = smoothSeriesByTime(
+    lifts.map((v) => v ?? 0),
+    times,
+    SMOOTH_HALF_WINDOW_SEC
+  );
   const ground = percentile(sm, 0.15);
-  const peaks = [];
+  const rawPeaks = [];
   for (let i = 1; i < sm.length - 1; i++) {
     const v = sm[i];
     if (v <= sm[i - 1] || v <= sm[i + 1]) continue;
     const valley = localValley(sm, i);
     const liftHeight = v - valley;
     if (liftHeight < liftThresh * 0.85) continue;
-    peaks.push({
+    rawPeaks.push({
       index: i,
       time: times[i],
       liftHeight,
@@ -192,6 +244,7 @@ function footPeaks(frames, ankleIndex, hipIndex, liftThresh) {
       groundRef: ground,
     });
   }
+  const peaks = filterPeaksMinInterval(rawPeaks);
   return { sm, peaks, ground };
 }
 

@@ -10,14 +10,18 @@ import {
 const STORAGE_SENS = 'jumprope-sensitivity-v1';
 const STORAGE_RECORDS = 'jumprope-records-v1';
 
+const POSE_NOSE = 0;
+
 const state = {
   durationSec: 30,
   studentName: '',
   sensitivity: { ...DEFAULT_SENSITIVITY },
   poseLandmarker: null,
+  poseLandmarkerImage: null,
   modelLoadStart: 0,
   modelReady: false,
   modelError: null,
+  lastAnalyzeMeta: null,
   stream: null,
   examRunning: false,
   landmarkBuffer: [],
@@ -41,13 +45,29 @@ function showPanel(name) {
   if (name === 'records') renderRecords();
 }
 
+function migrateStoredSensitivity(sens) {
+  const s = { ...DEFAULT_SENSITIVITY, ...sens };
+  if (s.liftThresholdPct > 0.2) s.liftThresholdPct /= 100;
+  return s;
+}
+
 function loadSensitivity() {
   try {
     const raw = localStorage.getItem(STORAGE_SENS);
-    if (raw) state.sensitivity = { ...DEFAULT_SENSITIVITY, ...JSON.parse(raw) };
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const migrated = migrateStoredSensitivity(parsed);
+      state.sensitivity = migrated;
+      if (
+        migrated.liftThresholdPct !== parsed.liftThresholdPct ||
+        migrated.wristToleranceSec !== parsed.wristToleranceSec
+      ) {
+        saveSensitivity();
+      }
+    }
   } catch {
   }
-  $('liftThreshold').value = state.sensitivity.liftThresholdPct * 10;
+  $('liftThreshold').value = state.sensitivity.liftThresholdPct * 100;
   $('wristTolerance').value = state.sensitivity.wristToleranceSec * 100;
   $('minConfidence').value = Math.round(state.sensitivity.minConfidence * 100);
   updateSensLabels();
@@ -65,7 +85,7 @@ function updateSensLabels() {
 
 function readSensFromUi() {
   state.sensitivity = {
-    liftThresholdPct: Number($('liftThreshold').value) / 10,
+    liftThresholdPct: Number($('liftThreshold').value) / 100,
     wristToleranceSec: Number($('wristTolerance').value) / 100,
     minConfidence: Number($('minConfidence').value) / 100,
   };
@@ -120,13 +140,44 @@ function speechCountdown(durationSec, onStart) {
   next();
 }
 
+const MODEL_FULL_URL =
+  'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task';
+const MODEL_LOAD_TIMEOUT_MS = 120000;
+
+function withTimeout(promise, ms, message) {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(message)), ms);
+    promise.then(
+      (v) => {
+        clearTimeout(t);
+        resolve(v);
+      },
+      (e) => {
+        clearTimeout(t);
+        reject(e);
+      }
+    );
+  });
+}
+
+async function createPoseLandmarker(resolver, PoseLandmarker, { mode, delegate }) {
+  return PoseLandmarker.createFromOptions(resolver, {
+    baseOptions: {
+      modelAssetPath: MODEL_FULL_URL,
+      delegate,
+    },
+    runningMode: mode,
+    numPoses: 1,
+  });
+}
+
 async function loadPoseModel() {
   if (state.poseLandmarker || state.modelError) return;
   state.modelLoadStart = Date.now();
   const statusEl = $('modelStatus');
   const tick = setInterval(() => {
     const s = ((Date.now() - state.modelLoadStart) / 1000).toFixed(1);
-    statusEl.textContent = `姿勢模型載入中… ${s} 秒`;
+    statusEl.textContent = `姿勢模型（full）載入中… ${s} 秒`;
   }, 200);
   try {
     const vision = await import(
@@ -136,17 +187,45 @@ async function loadPoseModel() {
     const wasm =
       'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm';
     const resolver = await FilesetResolver.forVisionTasks(wasm);
-    state.poseLandmarker = await PoseLandmarker.createFromOptions(resolver, {
-      baseOptions: {
-        modelAssetPath:
-          'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',
-        delegate: 'GPU',
-      },
-      runningMode: 'VIDEO',
-      numPoses: 1,
-    });
+
+    let videoLm;
+    try {
+      videoLm = await withTimeout(
+        createPoseLandmarker(resolver, PoseLandmarker, {
+          mode: 'VIDEO',
+          delegate: 'GPU',
+        }),
+        MODEL_LOAD_TIMEOUT_MS,
+        'GPU 姿勢模型建立逾時'
+      );
+    } catch (gpuErr) {
+      statusEl.textContent = `GPU 載入失敗（${gpuErr.message || gpuErr}），改試 CPU…`;
+      videoLm = await withTimeout(
+        createPoseLandmarker(resolver, PoseLandmarker, {
+          mode: 'VIDEO',
+          delegate: 'CPU',
+        }),
+        MODEL_LOAD_TIMEOUT_MS,
+        'CPU 姿勢模型建立逾時，請檢查網路後重試'
+      );
+    }
+    state.poseLandmarker = videoLm;
+
+    try {
+      state.poseLandmarkerImage = await withTimeout(
+        createPoseLandmarker(resolver, PoseLandmarker, {
+          mode: 'IMAGE',
+          delegate: 'CPU',
+        }),
+        MODEL_LOAD_TIMEOUT_MS,
+        '方向探測模型建立逾時'
+      );
+    } catch {
+      state.poseLandmarkerImage = null;
+    }
+
     state.modelReady = true;
-    statusEl.textContent = '姿勢模型已就緒';
+    statusEl.textContent = '姿勢模型（full）已就緒';
     statusEl.classList.add('ok');
     if (state.stream) $('btnStartExam').disabled = false;
   } catch (e) {
@@ -159,6 +238,7 @@ async function loadPoseModel() {
     retry.onclick = () => {
       state.modelError = null;
       state.poseLandmarker = null;
+      state.poseLandmarkerImage = null;
       retry.remove();
       loadPoseModel();
     };
@@ -216,12 +296,18 @@ function runAnalysisOnBuffer(buffer, opts = {}) {
     t: b.t,
     landmarks: b.landmarks,
   }));
-  const result = analyzeJumpSequence(frames, {
-    windowEndSec: state.durationSec,
+  const analysisOpts = {
     sensitivity: state.sensitivity,
     allowFirstJumpWithoutWrist: true,
     ...opts,
-  });
+  };
+  if (analysisOpts.limitToTestWindow === false) {
+    delete analysisOpts.windowEndSec;
+  } else if (analysisOpts.windowEndSec == null) {
+    analysisOpts.windowEndSec = state.durationSec;
+  }
+  delete analysisOpts.limitToTestWindow;
+  const result = analyzeJumpSequence(frames, analysisOpts);
   state.events = result.events;
   state.lastResult = result;
   return result;
@@ -446,51 +532,95 @@ function saveCurrentRecord() {
   alert('已存入成績紀錄');
 }
 
-function drawFrameWithRotation(ctx, video, w, h, deg) {
+function canvasDimensionsForRotation(vw, vh, deg) {
   const r = ((deg % 360) + 360) % 360;
+  if (r === 90 || r === 270) return { cw: vh, ch: vw };
+  return { cw: vw, ch: vh };
+}
+
+function drawFrameWithRotation(ctx, video, cw, ch, deg) {
+  const r = ((deg % 360) + 360) % 360;
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.clearRect(0, 0, w, h);
+  ctx.clearRect(0, 0, cw, ch);
   ctx.save();
   if (r === 90) {
-    ctx.translate(h, 0);
+    ctx.translate(cw, 0);
     ctx.rotate(Math.PI / 2);
-    ctx.drawImage(video, 0, 0, h, w);
+    ctx.drawImage(video, 0, 0, vw, vh);
   } else if (r === 180) {
-    ctx.translate(w, h);
+    ctx.translate(cw, ch);
     ctx.rotate(Math.PI);
-    ctx.drawImage(video, 0, 0, w, h);
+    ctx.drawImage(video, 0, 0, vw, vh);
   } else if (r === 270) {
-    ctx.translate(0, w);
+    ctx.translate(0, ch);
     ctx.rotate(-Math.PI / 2);
-    ctx.drawImage(video, 0, 0, h, w);
+    ctx.drawImage(video, 0, 0, vw, vh);
   } else {
-    ctx.drawImage(video, 0, 0, w, h);
+    ctx.drawImage(video, 0, 0, cw, ch);
   }
   ctx.restore();
 }
 
-async function scoreOrientation(landmarker, video, deg, times) {
+function standingUprightScore(lm) {
+  if (!lm?.length) return 0;
+  const nose = lm[POSE_NOSE];
+  const lHip = lm[23];
+  const rHip = lm[24];
+  const lAnkle = lm[27];
+  const rAnkle = lm[28];
+  const lShoulder = lm[11];
+  const rShoulder = lm[12];
+  const vis = (p) => p?.visibility ?? p?.presence ?? 0;
+  const minVis = Math.min(
+    vis(nose),
+    vis(lHip),
+    vis(rHip),
+    vis(lAnkle),
+    vis(rAnkle)
+  );
+  if (minVis < 0.35) return 0;
+  const hipY = ((lHip?.y ?? 0) + (rHip?.y ?? 0)) / 2;
+  const shoulderY = ((lShoulder?.y ?? hipY) + (rShoulder?.y ?? hipY)) / 2;
+  const ankleY = ((lAnkle?.y ?? hipY) + (rAnkle?.y ?? hipY)) / 2;
+  let score = 0;
+  let max = 0;
+  if (nose) {
+    max += 2;
+    if (nose.y < shoulderY - 0.05) score += 1;
+    if (nose.y < hipY - 0.12) score += 1;
+  }
+  max += 2;
+  if (ankleY > hipY + 0.08) score += 1;
+  if (lAnkle && rAnkle && Math.abs(lAnkle.y - rAnkle.y) < 0.18) score += 1;
+  const torso = Math.abs(shoulderY - hipY);
+  max += 1;
+  if (torso > 0.12 && torso < 0.45) score += 1;
+  return max ? score / max : 0;
+}
+
+async function scoreOrientation(imageLandmarker, video, deg, times) {
+  if (!imageLandmarker) return 0;
   let hit = 0;
   let total = 0;
   const canvas = $('analyzeCanvas');
   const ctx = canvas.getContext('2d');
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
   for (const t of times) {
     await seekVideo(video, t);
-    const vw = video.videoWidth;
-    const vh = video.videoHeight;
-    canvas.width = vw;
-    canvas.height = vh;
-    drawFrameWithRotation(ctx, video, vw, vh, deg);
-    const res = landmarker.detectForVideo(canvas, t * 1000);
+    const { cw, ch } = canvasDimensionsForRotation(vw, vh, deg);
+    canvas.width = cw;
+    canvas.height = ch;
+    drawFrameWithRotation(ctx, video, cw, ch, deg);
+    const res = imageLandmarker.detect(canvas);
     if (res?.landmarks?.[0]) {
-      total++;
-      const lm = res.landmarks[0];
-      const conf =
-        (lm[27]?.visibility ?? 0) +
-        (lm[28]?.visibility ?? 0) +
-        (lm[15]?.visibility ?? 0) +
-        (lm[16]?.visibility ?? 0);
-      if (conf / 4 > 0.5) hit++;
+      const s = standingUprightScore(res.landmarks[0]);
+      if (s > 0) {
+        total++;
+        hit += s;
+      }
     }
   }
   return total ? hit / total : 0;
@@ -507,14 +637,17 @@ function seekVideo(video, t) {
   });
 }
 
-async function detectBestRotation(video, landmarker) {
-  const samples = [0.2, 0.5, 0.8].map((p) => video.duration * p).filter((t) => t > 0);
+async function detectBestRotation(video) {
+  const imageLm = state.poseLandmarkerImage;
+  const samples = [0.2, 0.5, 0.8]
+    .map((p) => video.duration * p)
+    .filter((t) => t > 0 && Number.isFinite(t));
   const degs = [0, 90, 180, 270];
   let best = 0;
   let bestScore = -1;
   const scores = {};
   for (const d of degs) {
-    scores[d] = await scoreOrientation(landmarker, video, d, samples);
+    scores[d] = await scoreOrientation(imageLm, video, d, samples);
     if (scores[d] > bestScore) {
       bestScore = scores[d];
       best = d;
@@ -523,7 +656,178 @@ async function detectBestRotation(video, landmarker) {
   return { best, bestScore, scores };
 }
 
-async function analyzeVideoFile() {
+function medianDtFromBuffer(buffer) {
+  if (buffer.length < 2) return 1 / 30;
+  const dts = [];
+  for (let i = 1; i < buffer.length; i++) {
+    const d = buffer[i].t - buffer[i - 1].t;
+    if (d > 0 && d < 0.5) dts.push(d);
+  }
+  if (!dts.length) return 1 / 30;
+  dts.sort((a, b) => a - b);
+  const m = Math.floor(dts.length / 2);
+  return dts.length % 2 ? dts[m] : (dts[m - 1] + dts[m]) / 2;
+}
+
+async function drawDetectFrame(landmarker, video, canvas, ctx, rotation, mediaTime, tsCounter) {
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  const { cw, ch } = canvasDimensionsForRotation(vw, vh, rotation);
+  canvas.width = cw;
+  canvas.height = ch;
+  drawFrameWithRotation(ctx, video, cw, ch, rotation);
+  const res = landmarker.detectForVideo(canvas, tsCounter);
+  if (res?.landmarks?.[0]) {
+    return { t: mediaTime, landmarks: res.landmarks[0] };
+  }
+  return null;
+}
+
+async function sampleVideoSeekFallback(video, landmarker, startAt, endAt, rotation, onProgress) {
+  const step = 1 / 30;
+  const buffer = [];
+  let ts = 0;
+  let frameIdx = 0;
+  const total = Math.max(1, Math.ceil((endAt - startAt) / step));
+  const canvas = $('analyzeCanvas');
+  const ctx = canvas.getContext('2d');
+  for (let t = startAt; t < endAt && t < video.duration; t += step) {
+    await seekVideo(video, t);
+    const row = await drawDetectFrame(
+      landmarker,
+      video,
+      canvas,
+      ctx,
+      rotation,
+      t,
+      ts++
+    );
+    if (row) buffer.push({ t: t - startAt, landmarks: row.landmarks });
+    frameIdx++;
+    onProgress(frameIdx, total, buffer.length, 'seek 1/30 秒備援');
+  }
+  return { buffer, method: 'seek-30fps', sampleCount: frameIdx };
+}
+
+async function sampleVideoByPlayback(video, landmarker, startAt, endAt, rotation, onProgress) {
+  const canvas = $('analyzeCanvas');
+  const ctx = canvas.getContext('2d');
+  const buffer = [];
+  let tsCounter = 0;
+  let sampleCount = 0;
+  let lastMediaTime = -1;
+  const span = Math.max(0.1, endAt - startAt);
+  const stallMs = Math.min(90000, span * 4000 + 15000);
+
+  video.pause();
+  await seekVideo(video, startAt);
+  video.playbackRate = 1;
+  try {
+    await video.play();
+  } catch (e) {
+    throw new Error(`無法播放影片：${e.message || e}`);
+  }
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let stallTimer = null;
+    const finish = (result, err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(overallTimer);
+      if (stallTimer) clearTimeout(stallTimer);
+      video.pause();
+      if (err) reject(err);
+      else resolve(result);
+    };
+
+    const bumpStall = () => {
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => {
+        finish(null, new Error('播放卡住逾時，將改用備援取樣'));
+      }, Math.min(12000, stallMs));
+    };
+
+    const overallTimer = setTimeout(() => {
+      finish(null, new Error('分析播放逾時，將改用備援取樣'));
+    }, stallMs);
+
+    const onOneFrame = async (mediaTime) => {
+      if (mediaTime < startAt - 0.02) {
+        bumpStall();
+        return false;
+      }
+      if (mediaTime >= endAt || mediaTime >= video.duration - 0.02) {
+        finish({
+          buffer,
+          method: video.requestVideoFrameCallback ? 'rvfc' : 'timer',
+          sampleCount,
+        });
+        return true;
+      }
+      if (mediaTime <= lastMediaTime + 0.0005) {
+        bumpStall();
+        return false;
+      }
+      lastMediaTime = mediaTime;
+      bumpStall();
+      sampleCount++;
+      const row = await drawDetectFrame(
+        landmarker,
+        video,
+        canvas,
+        ctx,
+        rotation,
+        mediaTime,
+        tsCounter++
+      );
+      if (row) buffer.push({ t: mediaTime - startAt, landmarks: row.landmarks });
+      const elapsed = mediaTime - startAt;
+      const estTotal = Math.max(1, endAt - startAt);
+      onProgress(
+        Math.round(elapsed * 30),
+        Math.round(estTotal * 30),
+        buffer.length,
+        video.requestVideoFrameCallback ? '播放逐格 (RVFC)' : '播放逐格 (定時)'
+      );
+      return false;
+    };
+
+    if (typeof video.requestVideoFrameCallback === 'function') {
+      const loop = async (_now, metadata) => {
+        if (settled) return;
+        try {
+          const mt = metadata?.mediaTime ?? video.currentTime;
+          const done = await onOneFrame(mt);
+          if (!done && !settled) video.requestVideoFrameCallback(loop);
+        } catch (e) {
+          finish(null, e);
+        }
+      };
+      video.requestVideoFrameCallback(loop);
+    } else {
+      const interval = 1000 / 30;
+      const tick = async () => {
+        if (settled) return;
+        try {
+          const done = await onOneFrame(video.currentTime);
+          if (!done && !settled) setTimeout(tick, interval);
+        } catch (e) {
+          finish(null, e);
+        }
+      };
+      tick();
+    }
+  });
+}
+
+function renderAnalyzeMeta(meta) {
+  const el = $('resultAnalyzeMeta');
+  if (!meta || !el) return;
+  el.textContent = `分析時間範圍 ${meta.rangeLabel} · 取樣 ${meta.sampleCount} 格 · 成功 ${meta.successCount} 格 · 實際約 ${meta.fps.toFixed(1)} fps · ${meta.method}`;
+}
+
+async function analyzeVideoFile({ captureBackup = false } = {}) {
   const video = $('analyzeVideo');
   const status = $('videoAnalyzeStatus');
   const prog = $('videoProgress');
@@ -531,6 +835,7 @@ async function analyzeVideoFile() {
   showPanel('video');
   $('videoPreviewWrap').classList.remove('hidden');
   $('btnAnalyzeVideo').disabled = true;
+  prog.style.width = '0%';
   status.textContent = '準備姿勢模型…';
   if (!state.modelReady) await loadPoseModel();
   if (!state.poseLandmarker) {
@@ -539,66 +844,114 @@ async function analyzeVideoFile() {
     return;
   }
   const url = URL.createObjectURL(state.videoFile);
+  video.muted = true;
   video.src = url;
   await new Promise((res, rej) => {
-    video.onloadedmetadata = res;
-    video.onerror = rej;
+    video.onloadedmetadata = () => res();
+    video.onerror = () => rej(new Error('影片無法讀取'));
   });
+
+  $('rotationSelect').disabled = false;
 
   let rotation = 0;
   if ($('rotationSelect').value === 'auto') {
-    status.textContent = '自動偵測影片方向…';
-    const det = await detectBestRotation(video, state.poseLandmarker);
+    status.textContent = '自動偵測影片方向（獨立圖像模型，不影響分析追蹤）…';
+    if (!state.poseLandmarkerImage && !state.modelError) {
+      try {
+        const vision = await import(
+          'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs'
+        );
+        const wasm =
+          'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm';
+        const resolver = await vision.FilesetResolver.forVisionTasks(wasm);
+        state.poseLandmarkerImage = await createPoseLandmarker(
+          resolver,
+          vision.PoseLandmarker,
+          { mode: 'IMAGE', delegate: 'CPU' }
+        );
+      } catch {
+        status.textContent = '方向探測模型不可用，改以不旋轉分析';
+      }
+    }
+    const det = await detectBestRotation(video);
     state.detectedRotation = det.best;
     state.autoRotationLocked = (det.scores[0] ?? 0) >= 0.55;
     if (state.autoRotationLocked) rotation = 0;
     else rotation = det.best;
-    $('rotationHint').textContent = `方向分數：0°=${det.scores[0]?.toFixed(2)} 90°=${det.scores[90]?.toFixed(2)} 180°=${det.scores[180]?.toFixed(2)} 270°=${det.scores[270]?.toFixed(2)}；選用 ${rotation}°${state.autoRotationLocked ? '（不旋轉≥0.55，已鎖定不旋轉）' : ''}`;
+    $('rotationHint').textContent = `站正分數：0°=${det.scores[0]?.toFixed(2)} 90°=${det.scores[90]?.toFixed(2)} 180°=${det.scores[180]?.toFixed(2)} 270°=${det.scores[270]?.toFixed(2)}；選用 ${rotation}°${state.autoRotationLocked ? '（不旋轉≥0.55，已鎖定）' : ''}`;
     if (state.autoRotationLocked) {
       $('rotationSelect').value = '0';
       $('rotationSelect').disabled = true;
-    } else {
-      $('rotationSelect').disabled = false;
     }
   } else {
     rotation = Number($('rotationSelect').value);
     $('rotationHint').textContent = `手動方向：${rotation}°`;
   }
 
-  const startAt = Number($('videoStartSec').value) || 0;
-  const endAt = startAt + state.durationSec;
-  const sampleFps = 15;
-  const step = 1 / sampleFps;
-  const buffer = [];
-  let t = startAt;
-  let n = 0;
-  const totalSteps = Math.ceil((endAt - startAt) / step);
-  const canvas = $('analyzeCanvas');
-  const ctx = canvas.getContext('2d');
+  const startAt = Math.max(0, Number($('videoStartSec').value) || 0);
+  const limitWindow =
+    captureBackup || $('limitAnalysisWindow').checked;
+  const endAt = limitWindow
+    ? Math.min(video.duration, startAt + state.durationSec)
+    : video.duration;
 
-  while (t < endAt && t < video.duration) {
-    await seekVideo(video, t);
-    const vw = video.videoWidth;
-    const vh = video.videoHeight;
-    canvas.width = vw;
-    canvas.height = vh;
-    drawFrameWithRotation(ctx, video, vw, vh, rotation);
-    const res = state.poseLandmarker.detectForVideo(canvas, t * 1000);
-    if (res?.landmarks?.[0]) {
-      buffer.push({ t: t - startAt, landmarks: res.landmarks[0] });
-    }
-    n++;
-    const pct = Math.min(100, Math.round((n / totalSteps) * 100));
+  const onProgress = (n, total, success, methodLabel) => {
+    const pct = Math.min(100, Math.round((n / total) * 100));
     prog.style.width = `${pct}%`;
-    status.textContent = `階段：逐格辨識 · 取樣 ${n}/${totalSteps} 格 · 成功格 ${buffer.length} · 進度 ${pct}%`;
-    t += step;
+    status.textContent = `階段：${methodLabel} · 取樣約 ${n}/${total} 格 · 成功格 ${success} · ${pct}%`;
+  };
+
+  let buffer = [];
+  let method = 'unknown';
+  let sampledFrames = 0;
+  try {
+    const played = await sampleVideoByPlayback(
+      video,
+      state.poseLandmarker,
+      startAt,
+      endAt,
+      rotation,
+      onProgress
+    );
+    buffer = played.buffer;
+    method = played.method;
+    sampledFrames = played.sampleCount ?? buffer.length;
+  } catch (playErr) {
+    status.textContent = `${playErr.message || playErr} · 啟用 seek 備援…`;
+    const fb = await sampleVideoSeekFallback(
+      video,
+      state.poseLandmarker,
+      startAt,
+      endAt,
+      rotation,
+      onProgress
+    );
+    buffer = fb.buffer;
+    method = fb.method;
+    sampledFrames = fb.sampleCount ?? buffer.length;
   }
 
-  const result = runAnalysisOnBuffer(buffer, { windowEndSec: state.durationSec });
+  const limitToTestWindow = limitWindow;
+  const result = runAnalysisOnBuffer(buffer, { limitToTestWindow });
+  const fps =
+    buffer.length >= 2
+      ? 1 / medianDtFromBuffer(buffer)
+      : 30;
+  const rangeLabel = `${startAt.toFixed(1)}–${(startAt + (buffer.length ? buffer[buffer.length - 1].t : 0)).toFixed(1)} 秒${limitToTestWindow ? `（限 ${state.durationSec} 秒測驗窗）` : '（整支）'}`;
+
+  state.lastAnalyzeMeta = {
+    rangeLabel,
+    sampleCount: sampledFrames,
+    successCount: buffer.length,
+    fps,
+    method,
+  };
+
   $('resultRight').textContent = result.rightSuccessCount;
   $('resultLeft').textContent = result.leftReferenceCount;
   $('resultCard').classList.remove('hidden');
-  status.textContent = `分析完成：${buffer.length} 格有姿勢 · 右腳 ${result.rightSuccessCount} 次`;
+  renderAnalyzeMeta(state.lastAnalyzeMeta);
+  status.textContent = `分析完成：${buffer.length} 格有姿勢 · 右腳 ${result.rightSuccessCount} 次 · ${rangeLabel}`;
   $('btnAnalyzeVideo').disabled = false;
   URL.revokeObjectURL(url);
 }
@@ -650,7 +1003,7 @@ function bindUi() {
     if (state.videoFile) {
       $('videoFile').value = '';
       $('btnAnalyzeVideo').disabled = false;
-      analyzeVideoFile();
+      analyzeVideoFile({ captureBackup: true });
     }
   });
 

@@ -2,6 +2,9 @@ import {
   analyzeJumpSequence,
   synthFrame,
   JUDGE,
+  parseSensitivityText,
+  smoothRadiusForTimes,
+  DEFAULT_SENSITIVITY,
 } from './judge.js';
 
 function assert(cond, msg) {
@@ -12,9 +15,9 @@ function assert(cond, msg) {
   }
 }
 
-function alternatingNormal(durationSec = 6, hz = 1.2) {
+function alternatingNormal(durationSec = 6, hz = 1.2, fps = 30) {
   const frames = [];
-  const dt = 1 / 30;
+  const dt = 1 / fps;
   let phase = 0;
   for (let t = 0; t <= durationSec; t += dt) {
     phase += Math.PI * 2 * hz * dt;
@@ -175,6 +178,47 @@ function testSteppingGray() {
   console.log('OK 踏步灰色');
 }
 
+function testFps15vs30Counts() {
+  const durationSec = 22;
+  const hz = 1.25;
+  const f30 = alternatingNormal(durationSec, hz, 30);
+  const f15 = alternatingNormal(durationSec, hz, 15);
+  const r30 = analyzeJumpSequence(f30);
+  const r15 = analyzeJumpSequence(f15);
+  assert(r30.rightSuccessCount >= 20, `30fps 右腳應充足，得 ${r30.rightSuccessCount}`);
+  assert(
+    r15.rightSuccessCount >= Math.max(20, r30.rightSuccessCount - 4),
+     `15fps 右腳應接近 30fps（30=${r30.rightSuccessCount} 15=${r15.rightSuccessCount}）`
+  );
+  const rad15 = smoothRadiusForTimes(f15.map((x) => x.t));
+  const rad30 = smoothRadiusForTimes(f30.map((x) => x.t));
+  assert(rad15 <= rad30, '15fps 平滑半徑不應大於 30fps');
+  console.log(
+    `OK 30fps/15fps 計數一致趨勢（30=${r30.rightSuccessCount} 15=${r15.rightSuccessCount} 半徑=${rad30}/${rad15}）`
+  );
+}
+
+function testParseSensitivityLiftPercent() {
+  const s = parseSensitivityText('抬腳門檻 5.0 手腕容忍 0.15 最低信心 70');
+  assert(
+    Math.abs(s.liftThresholdPct - 0.05) < 0.0001,
+    `5.0 應轉 0.05，得 ${s.liftThresholdPct}`
+  );
+  assert(Math.abs(s.minConfidence - 0.7) < 0.0001, '信心 70 應為 0.7');
+  console.log('OK 靈敏度文字解析 5.0% -> 0.05');
+}
+
+function testSliderScaleLift() {
+  const sliderVal = DEFAULT_SENSITIVITY.liftThresholdPct * 100;
+  assert(Math.abs(sliderVal - 5) < 0.01, `預設滑桿應為 5，得 ${sliderVal}`);
+  const fromUi = sliderVal / 100;
+  assert(
+    Math.abs(fromUi - DEFAULT_SENSITIVITY.liftThresholdPct) < 0.0001,
+    '滑桿/100 應還原比例'
+  );
+  console.log('OK 抬腳門檻滑桿縮放');
+}
+
 function testFirstJumpCounts() {
   const frames = [];
   const dt = 1 / 30;
@@ -204,6 +248,9 @@ function testFirstJumpCounts() {
 }
 
 function run() {
+  testParseSensitivityLiftPercent();
+  testSliderScaleLift();
+  testFps15vs30Counts();
   testNormalAlternating();
   testLeftStuckRightCounts();
   testRightStuckNotCounted();
