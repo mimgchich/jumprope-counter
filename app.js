@@ -12,6 +12,63 @@ const STORAGE_RECORDS = 'jumprope-records-v1';
 
 const POSE_NOSE = 0;
 
+const VIDEO_DETECT_TS_FRAME_MS = 1000 / 30;
+const VIDEO_DETECT_TS_ROUND_GAP_MS = 1000;
+
+const videoDetectTsState = { last: -1 };
+
+function allocVideoDetectTimestamp(hintMs) {
+  const hint = Number.isFinite(hintMs) ? hintMs : 0;
+  const next = Math.max(videoDetectTsState.last + 1, hint);
+  videoDetectTsState.last = next;
+  return next;
+}
+
+function allocVideoDetectFrameTimestamp() {
+  if (videoDetectTsState.last < 0) {
+    return allocVideoDetectTimestamp(performance.now());
+  }
+  return allocVideoDetectTimestamp(videoDetectTsState.last + VIDEO_DETECT_TS_FRAME_MS);
+}
+
+function beginVideoAnalysisTimestampRound() {
+  const minNext = Math.max(
+    videoDetectTsState.last + VIDEO_DETECT_TS_ROUND_GAP_MS,
+    performance.now()
+  );
+  if (videoDetectTsState.last < 0) {
+    allocVideoDetectTimestamp(minNext);
+  } else {
+    videoDetectTsState.last = minNext - VIDEO_DETECT_TS_FRAME_MS;
+  }
+}
+
+function isTimestampMismatchError(err) {
+  const msg = (err?.message || String(err)).toLowerCase();
+  return msg.includes('timestamp') && msg.includes('mismatch');
+}
+
+function friendlyAnalyzeError(err) {
+  const msg = err?.message || String(err);
+  if (isTimestampMismatchError(err)) {
+    return '分析失敗：姿勢辨識時間戳異常，已自動重試仍失敗，請重新整理頁面再試一次。';
+  }
+  if (msg.includes('無法播放影片')) {
+    return `分析失敗：${msg}。請確認影片格式，或改用其他瀏覽器／裝置再試。`;
+  }
+  if (msg.includes('逾時') || msg.includes('卡住')) {
+    return `分析失敗：${msg}。請縮短影片或稍後重試；若持續失敗可重新整理頁面。`;
+  }
+  if (msg.includes('模型')) {
+    return `分析失敗：${msg}。請檢查網路後重試載入模型。`;
+  }
+  const short = msg.length > 120 ? `${msg.slice(0, 117)}…` : msg;
+  return `分析失敗：${short}。請重新整理頁面或換一支影片再試。`;
+}
+
+let mpVision = null;
+let mpResolver = null;
+
 const state = {
   durationSec: 30,
   studentName: '',
@@ -175,6 +232,54 @@ async function createPoseLandmarker(resolver, PoseLandmarker, { mode, delegate }
   });
 }
 
+async function ensureVisionResolver() {
+  if (mpResolver) return mpResolver;
+  mpVision = await import(
+    'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs'
+  );
+  const wasm =
+    'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm';
+  mpResolver = await mpVision.FilesetResolver.forVisionTasks(wasm);
+  return mpResolver;
+}
+
+async function createVideoPoseLandmarkerInstance(statusEl) {
+  const resolver = await ensureVisionResolver();
+  const { PoseLandmarker } = mpVision;
+  try {
+    return await withTimeout(
+      createPoseLandmarker(resolver, PoseLandmarker, {
+        mode: 'VIDEO',
+        delegate: 'GPU',
+      }),
+      MODEL_LOAD_TIMEOUT_MS,
+      'GPU 姿勢模型建立逾時'
+    );
+  } catch (gpuErr) {
+    if (statusEl) {
+      statusEl.textContent = `GPU 載入失敗（${gpuErr.message || gpuErr}），改試 CPU…`;
+    }
+    return withTimeout(
+      createPoseLandmarker(resolver, PoseLandmarker, {
+        mode: 'VIDEO',
+        delegate: 'CPU',
+      }),
+      MODEL_LOAD_TIMEOUT_MS,
+      'CPU 姿勢模型建立逾時，請檢查網路後重試'
+    );
+  }
+}
+
+async function rebuildVideoPoseLandmarker(statusEl) {
+  if (state.poseLandmarker?.close) {
+    try {
+      state.poseLandmarker.close();
+    } catch {
+    }
+  }
+  state.poseLandmarker = await createVideoPoseLandmarkerInstance(statusEl);
+}
+
 async function loadPoseModel() {
   if (state.poseLandmarker || state.modelError) return;
   state.modelLoadStart = Date.now();
@@ -184,35 +289,10 @@ async function loadPoseModel() {
     statusEl.textContent = `姿勢模型（full）載入中… ${s} 秒`;
   }, 200);
   try {
-    const vision = await import(
-      'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs'
-    );
-    const { PoseLandmarker, FilesetResolver } = vision;
-    const wasm =
-      'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm';
-    const resolver = await FilesetResolver.forVisionTasks(wasm);
+    const resolver = await ensureVisionResolver();
+    const { PoseLandmarker } = mpVision;
 
-    let videoLm;
-    try {
-      videoLm = await withTimeout(
-        createPoseLandmarker(resolver, PoseLandmarker, {
-          mode: 'VIDEO',
-          delegate: 'GPU',
-        }),
-        MODEL_LOAD_TIMEOUT_MS,
-        'GPU 姿勢模型建立逾時'
-      );
-    } catch (gpuErr) {
-      statusEl.textContent = `GPU 載入失敗（${gpuErr.message || gpuErr}），改試 CPU…`;
-      videoLm = await withTimeout(
-        createPoseLandmarker(resolver, PoseLandmarker, {
-          mode: 'VIDEO',
-          delegate: 'CPU',
-        }),
-        MODEL_LOAD_TIMEOUT_MS,
-        'CPU 姿勢模型建立逾時，請檢查網路後重試'
-      );
-    }
+    const videoLm = await createVideoPoseLandmarkerInstance(statusEl);
     state.poseLandmarker = videoLm;
 
     try {
@@ -364,8 +444,8 @@ function startExam() {
 
   const loop = () => {
     if (state.examRunning && counting && state.poseLandmarker && video.readyState >= 2) {
-      const now = performance.now();
-      const res = state.poseLandmarker.detectForVideo(video, now);
+      const ts = allocVideoDetectTimestamp(performance.now());
+      const res = state.poseLandmarker.detectForVideo(video, ts);
       if (res?.landmarks?.[0]) {
         const t = Math.max(0, video.currentTime - examStartMedia);
         if (t <= state.durationSec + 0.5) {
@@ -852,14 +932,15 @@ function medianDtFromBuffer(buffer) {
   return dts.length % 2 ? dts[m] : (dts[m - 1] + dts[m]) / 2;
 }
 
-async function drawDetectFrame(landmarker, video, canvas, ctx, rotation, mediaTime, tsCounter) {
+async function drawDetectFrame(landmarker, video, canvas, ctx, rotation, mediaTime) {
   const vw = video.videoWidth;
   const vh = video.videoHeight;
   const { cw, ch } = canvasDimensionsForRotation(vw, vh, rotation);
   canvas.width = cw;
   canvas.height = ch;
   drawFrameWithRotation(ctx, video, cw, ch, rotation);
-  const res = landmarker.detectForVideo(canvas, tsCounter);
+  const ts = allocVideoDetectFrameTimestamp();
+  const res = landmarker.detectForVideo(canvas, ts);
   if (res?.landmarks?.[0]) {
     return { t: mediaTime, landmarks: res.landmarks[0] };
   }
@@ -869,7 +950,6 @@ async function drawDetectFrame(landmarker, video, canvas, ctx, rotation, mediaTi
 async function sampleVideoSeekFallback(video, landmarker, startAt, endAt, rotation, onProgress) {
   const step = 1 / 30;
   const buffer = [];
-  let ts = 0;
   let frameIdx = 0;
   const total = Math.max(1, Math.ceil((endAt - startAt) / step));
   const canvas = $('analyzeCanvas');
@@ -882,8 +962,7 @@ async function sampleVideoSeekFallback(video, landmarker, startAt, endAt, rotati
       canvas,
       ctx,
       rotation,
-      t,
-      ts++
+      t
     );
     if (row) buffer.push({ t: t - startAt, landmarks: row.landmarks });
     frameIdx++;
@@ -896,7 +975,6 @@ async function sampleVideoByPlayback(video, landmarker, startAt, endAt, rotation
   const canvas = $('analyzeCanvas');
   const ctx = canvas.getContext('2d');
   const buffer = [];
-  let tsCounter = 0;
   let sampleCount = 0;
   let lastMediaTime = -1;
   const span = Math.max(0.1, endAt - startAt);
@@ -961,8 +1039,7 @@ async function sampleVideoByPlayback(video, landmarker, startAt, endAt, rotation
         canvas,
         ctx,
         rotation,
-        mediaTime,
-        tsCounter++
+        mediaTime
       );
       if (row) buffer.push({ t: mediaTime - startAt, landmarks: row.landmarks });
       const elapsed = mediaTime - startAt;
@@ -1078,34 +1155,67 @@ async function analyzeVideoFile({ captureBackup = false } = {}) {
       status.textContent = `階段：${methodLabel} · 取樣約 ${n}/${total} 格 · 成功格 ${success} · ${pct}%`;
     };
 
+    async function sampleVideoSegment() {
+      try {
+        return await sampleVideoByPlayback(
+          video,
+          state.poseLandmarker,
+          startAt,
+          endAt,
+          rotation,
+          onProgress
+        );
+      } catch (playErr) {
+        if (isTimestampMismatchError(playErr)) throw playErr;
+        const playMsg = playErr.message || String(playErr);
+        const fallbackHint =
+          playMsg.includes('備援') || playMsg.includes('逾時') || playMsg.includes('卡住')
+            ? playMsg
+            : `${playMsg} · 啟用 seek 備援…`;
+        status.textContent = fallbackHint;
+        return sampleVideoSeekFallback(
+          video,
+          state.poseLandmarker,
+          startAt,
+          endAt,
+          rotation,
+          onProgress
+        );
+      }
+    }
+
+    async function runAnalyzeSamplingPass() {
+      beginVideoAnalysisTimestampRound();
+      const sampled = await sampleVideoSegment();
+      return {
+        buffer: sampled.buffer,
+        method: sampled.method,
+        sampledFrames: sampled.sampleCount ?? sampled.buffer.length,
+      };
+    }
+
     let buffer = [];
     let method = 'unknown';
     let sampledFrames = 0;
     try {
-      const played = await sampleVideoByPlayback(
-        video,
-        state.poseLandmarker,
-        startAt,
-        endAt,
-        rotation,
-        onProgress
-      );
-      buffer = played.buffer;
-      method = played.method;
-      sampledFrames = played.sampleCount ?? buffer.length;
-    } catch (playErr) {
-      status.textContent = `${playErr.message || playErr} · 啟用 seek 備援…`;
-      const fb = await sampleVideoSeekFallback(
-        video,
-        state.poseLandmarker,
-        startAt,
-        endAt,
-        rotation,
-        onProgress
-      );
-      buffer = fb.buffer;
-      method = fb.method;
-      sampledFrames = fb.sampleCount ?? buffer.length;
+      const first = await runAnalyzeSamplingPass();
+      buffer = first.buffer;
+      method = first.method;
+      sampledFrames = first.sampledFrames;
+    } catch (firstErr) {
+      if (!isTimestampMismatchError(firstErr)) throw firstErr;
+      status.textContent = '偵測到時間戳異常，正在重建姿勢模型並重試分析…';
+      try {
+        await rebuildVideoPoseLandmarker(status);
+      } catch (rebuildErr) {
+        throw new Error(
+          `姿勢模型重建失敗：${rebuildErr.message || rebuildErr}。請重新整理頁面後再試。`
+        );
+      }
+      const retry = await runAnalyzeSamplingPass();
+      buffer = retry.buffer;
+      method = retry.method;
+      sampledFrames = retry.sampledFrames;
     }
 
     const limitToTestWindow = limitWindow;
@@ -1130,7 +1240,7 @@ async function analyzeVideoFile({ captureBackup = false } = {}) {
     renderAnalyzeMeta(state.lastAnalyzeMeta);
     status.textContent = `分析完成：${buffer.length} 格有姿勢 · 右腳 ${result.rightSuccessCount} 次 · ${rangeLabel}`;
   } catch (e) {
-    status.textContent = `分析失敗：${e.message || e}`;
+    status.textContent = friendlyAnalyzeError(e);
   } finally {
     $('btnAnalyzeVideo').disabled = false;
     if (objectUrl) URL.revokeObjectURL(objectUrl);
