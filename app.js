@@ -143,6 +143,10 @@ function speechCountdown(durationSec, onStart) {
 const MODEL_FULL_URL =
   'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task';
 const MODEL_LOAD_TIMEOUT_MS = 120000;
+const ORIENTATION_DETECT_TIMEOUT_MS = 15000;
+const SEEK_VIDEO_TIMEOUT_MS = 3000;
+const VIDEO_METADATA_TIMEOUT_MS = 10000;
+const VIDEO_LOADEDDATA_TIMEOUT_MS = 10000;
 
 function withTimeout(promise, ms, message) {
   return new Promise((resolve, reject) => {
@@ -600,7 +604,7 @@ function standingUprightScore(lm) {
   return max ? score / max : 0;
 }
 
-async function scoreOrientation(imageLandmarker, video, deg, times) {
+async function scoreOrientation(imageLandmarker, video, deg, times, orientationToken) {
   if (!imageLandmarker) return 0;
   let hit = 0;
   let total = 0;
@@ -609,7 +613,9 @@ async function scoreOrientation(imageLandmarker, video, deg, times) {
   const vw = video.videoWidth;
   const vh = video.videoHeight;
   for (const t of times) {
+    if (orientationToken?.cancelled) return null;
     await seekVideo(video, t);
+    if (orientationToken?.cancelled) return null;
     const { cw, ch } = canvasDimensionsForRotation(vw, vh, deg);
     canvas.width = cw;
     canvas.height = ch;
@@ -626,18 +632,187 @@ async function scoreOrientation(imageLandmarker, video, deg, times) {
   return total ? hit / total : 0;
 }
 
-function seekVideo(video, t) {
-  return new Promise((resolve) => {
-    const on = () => {
-      video.removeEventListener('seeked', on);
+function waitVideoEvent(video, eventName, timeoutMs, timeoutMessage) {
+  return new Promise((resolve, reject) => {
+    if (eventName === 'loadedmetadata' && video.readyState >= 1) {
+      resolve();
+      return;
+    }
+    if (eventName === 'loadeddata' && video.readyState >= 2) {
+      resolve();
+      return;
+    }
+    let settled = false;
+    const cleanup = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      video.removeEventListener(eventName, onOk);
+      video.removeEventListener('error', onErr);
+    };
+    const onOk = () => {
+      cleanup();
       resolve();
     };
-    video.addEventListener('seeked', on);
-    video.currentTime = Math.min(t, video.duration - 0.01);
+    const onErr = () => {
+      cleanup();
+      reject(new Error('影片無法讀取'));
+    };
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error(timeoutMessage));
+    }, timeoutMs);
+    video.addEventListener(eventName, onOk, { once: true });
+    video.addEventListener('error', onErr, { once: true });
   });
 }
 
-async function detectBestRotation(video) {
+async function prepareAnalyzeVideoPreview(video, statusEl) {
+  video.muted = true;
+  video.playsInline = true;
+  video.setAttribute('playsinline', '');
+  video.preload = 'auto';
+  try {
+    await waitVideoEvent(
+      video,
+      'loadedmetadata',
+      VIDEO_METADATA_TIMEOUT_MS,
+      '影片資訊載入逾時'
+    );
+  } catch (e) {
+    if (statusEl) statusEl.textContent = `${e.message}，仍嘗試繼續載入…`;
+  }
+  try {
+    await waitVideoEvent(
+      video,
+      'loadeddata',
+      VIDEO_LOADEDDATA_TIMEOUT_MS,
+      '影片畫面資料載入逾時（預覽可能暫為黑畫面）'
+    );
+  } catch (e) {
+    if (statusEl) statusEl.textContent = `${e.message}，仍嘗試分析…`;
+  }
+  const dur = video.duration;
+  const seekT =
+    Number.isFinite(dur) && dur > 0 ? Math.min(0.1, dur / 2) : 0.1;
+  await seekVideo(video, seekT);
+  try {
+    await Promise.race([
+      video.play(),
+      new Promise((resolve) => setTimeout(resolve, 2000)),
+    ]);
+  } catch {
+  }
+  try {
+    video.pause();
+  } catch {
+  }
+  await seekVideo(video, seekT);
+}
+
+function seekVideo(video, t) {
+  return new Promise((resolve) => {
+    const dur = video.duration;
+    const cap =
+      Number.isFinite(dur) && dur > 0.01 ? dur - 0.01 : Math.max(0, t);
+    const target = Math.max(0, Math.min(t, cap));
+    if (!Number.isFinite(target)) {
+      resolve();
+      return;
+    }
+    if (Math.abs(video.currentTime - target) < 0.01) {
+      resolve();
+      return;
+    }
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      video.removeEventListener('seeked', onSeeked);
+      video.removeEventListener('error', onError);
+      resolve();
+    };
+    const onSeeked = () => finish();
+    const onError = () => finish();
+    const timer = setTimeout(finish, SEEK_VIDEO_TIMEOUT_MS);
+    video.addEventListener('seeked', onSeeked, { once: true });
+    video.addEventListener('error', onError, { once: true });
+    try {
+      video.currentTime = target;
+    } catch {
+      finish();
+    }
+  });
+}
+
+async function ensureImageLandmarkerForOrientation(orientationToken) {
+  if (state.poseLandmarkerImage || state.modelError) return;
+  const vision = await import(
+    'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs'
+  );
+  const wasm =
+    'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm';
+  const resolver = await vision.FilesetResolver.forVisionTasks(wasm);
+  const lm = await createPoseLandmarker(resolver, vision.PoseLandmarker, {
+    mode: 'IMAGE',
+    delegate: 'CPU',
+  });
+  if (!state.poseLandmarkerImage) state.poseLandmarkerImage = lm;
+}
+
+async function runAutoOrientationDetect(video, statusEl) {
+  const orientationToken = { cancelled: false, applied: false };
+  const started = Date.now();
+  const progressMsg = () => {
+    const s = ((Date.now() - started) / 1000).toFixed(1);
+    return `自動偵測影片方向… 已等 ${s} 秒（逾時 15 秒將改以不旋轉分析）`;
+  };
+  const tick = setInterval(() => {
+    if (orientationToken.applied) return;
+    statusEl.textContent = progressMsg();
+  }, 200);
+  statusEl.textContent = progressMsg();
+
+  const work = async () => {
+    if (orientationToken.cancelled) return null;
+    try {
+      await ensureImageLandmarkerForOrientation(orientationToken);
+    } catch (e) {
+      throw new Error(e.message || String(e));
+    }
+    if (orientationToken.cancelled) return null;
+    if (!state.poseLandmarkerImage) {
+      throw new Error('方向探測模型不可用');
+    }
+    return detectBestRotation(video, orientationToken);
+  };
+
+  try {
+    const det = await withTimeout(
+      work(),
+      ORIENTATION_DETECT_TIMEOUT_MS,
+      '__ORIENT_TIMEOUT__'
+    );
+    if (orientationToken.cancelled) return { det: null, fallbackReason: null, token: orientationToken };
+    orientationToken.applied = true;
+    return { det, fallbackReason: null, token: orientationToken };
+  } catch (e) {
+    orientationToken.cancelled = true;
+    const msg = e.message || String(e);
+    let fallbackReason;
+    if (msg === '__ORIENT_TIMEOUT__' || msg.includes('方向偵測逾時')) {
+      fallbackReason = '方向偵測逾時，改以不旋轉繼續分析';
+    } else {
+      fallbackReason = `方向探測模型載入失敗：${msg}，改以不旋轉繼續分析`;
+    }
+    return { det: null, fallbackReason, token: orientationToken };
+  } finally {
+    clearInterval(tick);
+  }
+}
+
+async function detectBestRotation(video, orientationToken) {
   const imageLm = state.poseLandmarkerImage;
   const samples = [0.2, 0.5, 0.8]
     .map((p) => video.duration * p)
@@ -647,7 +822,15 @@ async function detectBestRotation(video) {
   let bestScore = -1;
   const scores = {};
   for (const d of degs) {
-    scores[d] = await scoreOrientation(imageLm, video, d, samples);
+    if (orientationToken?.cancelled) return null;
+    scores[d] = await scoreOrientation(
+      imageLm,
+      video,
+      d,
+      samples,
+      orientationToken
+    );
+    if (scores[d] === null || orientationToken?.cancelled) return null;
     if (scores[d] > bestScore) {
       bestScore = scores[d];
       best = d;
@@ -837,123 +1020,121 @@ async function analyzeVideoFile({ captureBackup = false } = {}) {
   $('btnAnalyzeVideo').disabled = true;
   prog.style.width = '0%';
   status.textContent = '準備姿勢模型…';
-  if (!state.modelReady) await loadPoseModel();
-  if (!state.poseLandmarker) {
-    status.textContent = '模型未就緒，無法分析';
-    $('btnAnalyzeVideo').disabled = false;
-    return;
-  }
-  const url = URL.createObjectURL(state.videoFile);
-  video.muted = true;
-  video.src = url;
-  await new Promise((res, rej) => {
-    video.onloadedmetadata = () => res();
-    video.onerror = () => rej(new Error('影片無法讀取'));
-  });
-
-  $('rotationSelect').disabled = false;
-
-  let rotation = 0;
-  if ($('rotationSelect').value === 'auto') {
-    status.textContent = '自動偵測影片方向（獨立圖像模型，不影響分析追蹤）…';
-    if (!state.poseLandmarkerImage && !state.modelError) {
-      try {
-        const vision = await import(
-          'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs'
-        );
-        const wasm =
-          'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm';
-        const resolver = await vision.FilesetResolver.forVisionTasks(wasm);
-        state.poseLandmarkerImage = await createPoseLandmarker(
-          resolver,
-          vision.PoseLandmarker,
-          { mode: 'IMAGE', delegate: 'CPU' }
-        );
-      } catch {
-        status.textContent = '方向探測模型不可用，改以不旋轉分析';
-      }
-    }
-    const det = await detectBestRotation(video);
-    state.detectedRotation = det.best;
-    state.autoRotationLocked = (det.scores[0] ?? 0) >= 0.55;
-    if (state.autoRotationLocked) rotation = 0;
-    else rotation = det.best;
-    $('rotationHint').textContent = `站正分數：0°=${det.scores[0]?.toFixed(2)} 90°=${det.scores[90]?.toFixed(2)} 180°=${det.scores[180]?.toFixed(2)} 270°=${det.scores[270]?.toFixed(2)}；選用 ${rotation}°${state.autoRotationLocked ? '（不旋轉≥0.55，已鎖定）' : ''}`;
-    if (state.autoRotationLocked) {
-      $('rotationSelect').value = '0';
-      $('rotationSelect').disabled = true;
-    }
-  } else {
-    rotation = Number($('rotationSelect').value);
-    $('rotationHint').textContent = `手動方向：${rotation}°`;
-  }
-
-  const startAt = Math.max(0, Number($('videoStartSec').value) || 0);
-  const limitWindow =
-    captureBackup || $('limitAnalysisWindow').checked;
-  const endAt = limitWindow
-    ? Math.min(video.duration, startAt + state.durationSec)
-    : video.duration;
-
-  const onProgress = (n, total, success, methodLabel) => {
-    const pct = Math.min(100, Math.round((n / total) * 100));
-    prog.style.width = `${pct}%`;
-    status.textContent = `階段：${methodLabel} · 取樣約 ${n}/${total} 格 · 成功格 ${success} · ${pct}%`;
-  };
-
-  let buffer = [];
-  let method = 'unknown';
-  let sampledFrames = 0;
+  let objectUrl = null;
   try {
-    const played = await sampleVideoByPlayback(
-      video,
-      state.poseLandmarker,
-      startAt,
-      endAt,
-      rotation,
-      onProgress
-    );
-    buffer = played.buffer;
-    method = played.method;
-    sampledFrames = played.sampleCount ?? buffer.length;
-  } catch (playErr) {
-    status.textContent = `${playErr.message || playErr} · 啟用 seek 備援…`;
-    const fb = await sampleVideoSeekFallback(
-      video,
-      state.poseLandmarker,
-      startAt,
-      endAt,
-      rotation,
-      onProgress
-    );
-    buffer = fb.buffer;
-    method = fb.method;
-    sampledFrames = fb.sampleCount ?? buffer.length;
+    if (!state.modelReady) await loadPoseModel();
+    if (!state.poseLandmarker) {
+      status.textContent = '模型未就緒，無法分析';
+      return;
+    }
+    objectUrl = URL.createObjectURL(state.videoFile);
+    video.src = objectUrl;
+    status.textContent = '載入影片預覽…';
+    await prepareAnalyzeVideoPreview(video, status);
+
+    $('rotationSelect').disabled = false;
+    state.autoRotationLocked = false;
+
+    let rotation = 0;
+    if ($('rotationSelect').value === 'auto') {
+      const orient = await runAutoOrientationDetect(video, status);
+      if (orient.fallbackReason) {
+        status.textContent = orient.fallbackReason;
+        rotation = 0;
+        state.detectedRotation = 0;
+        state.autoRotationLocked = false;
+        $('rotationHint').textContent = `${orient.fallbackReason}（方向：0°）`;
+      } else if (orient.det) {
+        const det = orient.det;
+        state.detectedRotation = det.best;
+        state.autoRotationLocked = (det.scores[0] ?? 0) >= 0.55;
+        if (state.autoRotationLocked) rotation = 0;
+        else rotation = det.best;
+        $('rotationHint').textContent = `站正分數：0°=${det.scores[0]?.toFixed(2)} 90°=${det.scores[90]?.toFixed(2)} 180°=${det.scores[180]?.toFixed(2)} 270°=${det.scores[270]?.toFixed(2)}；選用 ${rotation}°${state.autoRotationLocked ? '（不旋轉≥0.55，已鎖定）' : ''}`;
+        if (state.autoRotationLocked) {
+          $('rotationSelect').value = '0';
+          $('rotationSelect').disabled = true;
+        }
+      } else {
+        rotation = 0;
+        state.detectedRotation = 0;
+        $('rotationHint').textContent = '方向偵測未完成，改以不旋轉繼續分析（方向：0°）';
+      }
+    } else {
+      rotation = Number($('rotationSelect').value);
+      $('rotationHint').textContent = `手動方向：${rotation}°`;
+    }
+
+    const startAt = Math.max(0, Number($('videoStartSec').value) || 0);
+    const limitWindow =
+      captureBackup || $('limitAnalysisWindow').checked;
+    const endAt = limitWindow
+      ? Math.min(video.duration, startAt + state.durationSec)
+      : video.duration;
+
+    const onProgress = (n, total, success, methodLabel) => {
+      const pct = Math.min(100, Math.round((n / total) * 100));
+      prog.style.width = `${pct}%`;
+      status.textContent = `階段：${methodLabel} · 取樣約 ${n}/${total} 格 · 成功格 ${success} · ${pct}%`;
+    };
+
+    let buffer = [];
+    let method = 'unknown';
+    let sampledFrames = 0;
+    try {
+      const played = await sampleVideoByPlayback(
+        video,
+        state.poseLandmarker,
+        startAt,
+        endAt,
+        rotation,
+        onProgress
+      );
+      buffer = played.buffer;
+      method = played.method;
+      sampledFrames = played.sampleCount ?? buffer.length;
+    } catch (playErr) {
+      status.textContent = `${playErr.message || playErr} · 啟用 seek 備援…`;
+      const fb = await sampleVideoSeekFallback(
+        video,
+        state.poseLandmarker,
+        startAt,
+        endAt,
+        rotation,
+        onProgress
+      );
+      buffer = fb.buffer;
+      method = fb.method;
+      sampledFrames = fb.sampleCount ?? buffer.length;
+    }
+
+    const limitToTestWindow = limitWindow;
+    const result = runAnalysisOnBuffer(buffer, { limitToTestWindow });
+    const fps =
+      buffer.length >= 2
+        ? 1 / medianDtFromBuffer(buffer)
+        : 30;
+    const rangeLabel = `${startAt.toFixed(1)}–${(startAt + (buffer.length ? buffer[buffer.length - 1].t : 0)).toFixed(1)} 秒${limitToTestWindow ? `（限 ${state.durationSec} 秒測驗窗）` : '（整支）'}`;
+
+    state.lastAnalyzeMeta = {
+      rangeLabel,
+      sampleCount: sampledFrames,
+      successCount: buffer.length,
+      fps,
+      method,
+    };
+
+    $('resultRight').textContent = result.rightSuccessCount;
+    $('resultLeft').textContent = result.leftReferenceCount;
+    $('resultCard').classList.remove('hidden');
+    renderAnalyzeMeta(state.lastAnalyzeMeta);
+    status.textContent = `分析完成：${buffer.length} 格有姿勢 · 右腳 ${result.rightSuccessCount} 次 · ${rangeLabel}`;
+  } catch (e) {
+    status.textContent = `分析失敗：${e.message || e}`;
+  } finally {
+    $('btnAnalyzeVideo').disabled = false;
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
   }
-
-  const limitToTestWindow = limitWindow;
-  const result = runAnalysisOnBuffer(buffer, { limitToTestWindow });
-  const fps =
-    buffer.length >= 2
-      ? 1 / medianDtFromBuffer(buffer)
-      : 30;
-  const rangeLabel = `${startAt.toFixed(1)}–${(startAt + (buffer.length ? buffer[buffer.length - 1].t : 0)).toFixed(1)} 秒${limitToTestWindow ? `（限 ${state.durationSec} 秒測驗窗）` : '（整支）'}`;
-
-  state.lastAnalyzeMeta = {
-    rangeLabel,
-    sampleCount: sampledFrames,
-    successCount: buffer.length,
-    fps,
-    method,
-  };
-
-  $('resultRight').textContent = result.rightSuccessCount;
-  $('resultLeft').textContent = result.leftReferenceCount;
-  $('resultCard').classList.remove('hidden');
-  renderAnalyzeMeta(state.lastAnalyzeMeta);
-  status.textContent = `分析完成：${buffer.length} 格有姿勢 · 右腳 ${result.rightSuccessCount} 次 · ${rangeLabel}`;
-  $('btnAnalyzeVideo').disabled = false;
-  URL.revokeObjectURL(url);
 }
 
 function bindUi() {
