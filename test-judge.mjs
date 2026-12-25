@@ -1,0 +1,220 @@
+import {
+  analyzeJumpSequence,
+  synthFrame,
+  JUDGE,
+} from './judge.js';
+
+function assert(cond, msg) {
+  if (!cond) {
+    console.error('FAIL:', msg);
+    process.exitCode = 1;
+    throw new Error(msg);
+  }
+}
+
+function alternatingNormal(durationSec = 6, hz = 1.2) {
+  const frames = [];
+  const dt = 1 / 30;
+  let phase = 0;
+  for (let t = 0; t <= durationSec; t += dt) {
+    phase += Math.PI * 2 * hz * dt;
+    const rightLift = Math.max(0, Math.sin(phase)) * 0.08;
+    const leftLift = Math.max(0, Math.sin(phase + Math.PI)) * 0.08;
+    frames.push(
+      synthFrame(t, {
+        leftLift,
+        rightLift,
+        wristPhase: phase * 2,
+        wristAmp: 0.04,
+      })
+    );
+  }
+  return frames;
+}
+
+function testNormalAlternating() {
+  const frames = alternatingNormal();
+  const r = analyzeJumpSequence(frames, { windowEndSec: 6 });
+  assert(r.rightSuccessCount >= 5, `正常交替右腳應>=5，得 ${r.rightSuccessCount}`);
+  console.log('OK 正常交替跳右腳計數');
+}
+
+function testLeftStuckRightCounts() {
+  const frames = [];
+  const dt = 1 / 30;
+  let phase = 0;
+  for (let t = 0; t <= 8; t += dt) {
+    phase += Math.PI * 2 * 1.2 * dt;
+    let leftLift = Math.max(0, Math.sin(phase + Math.PI)) * 0.08;
+    let wristPhase = phase * 2;
+    let wristAmp = 0.04;
+    if (Math.sin(phase + Math.PI) > 0.65) {
+      wristAmp = 0.004;
+    }
+    const rightLift = Math.max(0, Math.sin(phase)) * 0.08;
+    frames.push(synthFrame(t, { leftLift, rightLift, wristPhase, wristAmp }));
+  }
+  const mid = analyzeJumpSequence(frames.filter((f) => f.t < 3.5), {
+    windowEndSec: 3.5,
+  });
+  const full = analyzeJumpSequence(frames, { windowEndSec: 8 });
+  assert(
+    full.rightSuccessCount >= mid.rightSuccessCount,
+    '左腳卡繩後右腳仍應持續計數'
+  );
+  const leftBad = full.events.some(
+    (e) =>
+      e.foot === 'left' &&
+      (e.judgment === JUDGE.STUCK || e.judgment === JUDGE.UNKNOWN)
+  );
+  assert(leftBad, '應有左腳異常判定');
+  console.log('OK 左腳卡繩右腳照算');
+}
+
+function testRightStuckNotCounted() {
+  const frames = [];
+  const dt = 1 / 30;
+  let phase = 0;
+  for (let t = 0; t <= 6; t += dt) {
+    phase += Math.PI * 2 * 1.2 * dt;
+    const rightLift = Math.max(0, Math.sin(phase)) * 0.08;
+    let wristAmp = 0.04;
+    let wristPhase = phase * 2;
+    if (Math.sin(phase) > 0.65) {
+      wristAmp = 0.004;
+    }
+    const leftLift = Math.max(0, Math.sin(phase + Math.PI)) * 0.08;
+    frames.push(synthFrame(t, { leftLift, rightLift, wristPhase, wristAmp }));
+  }
+  const full = analyzeJumpSequence(frames, { windowEndSec: 6 });
+  const rightStuck = full.events.filter(
+    (e) =>
+      e.foot === 'right' &&
+      (e.judgment === JUDGE.STUCK ||
+        e.judgment === JUDGE.GRAY ||
+        e.note.includes('卡繩'))
+  );
+  const rightSuccess = full.events.filter(
+    (e) => e.foot === 'right' && e.judgment === JUDGE.SUCCESS
+  );
+  assert(rightStuck.length >= 2, '應多次標記右腳卡繩或灰色');
+  assert(
+    rightSuccess.length <= rightStuck.length + 1,
+    `右腳成功不應多於卡繩失敗太多 success=${rightSuccess.length} stuck=${rightStuck.length}`
+  );
+  console.log('OK 右腳卡繩不計');
+}
+
+function testRestartPrepNotCounted() {
+  const frames = [];
+  const dt = 1 / 30;
+  let phase = 0;
+  for (let t = 0; t <= 12; t += dt) {
+    phase += Math.PI * 2 * 1.2 * dt;
+    let rightLift = Math.max(0, Math.sin(phase)) * 0.08;
+    let leftLift = Math.max(0, Math.sin(phase + Math.PI)) * 0.08;
+    let wristAmp = 0.04;
+    let wristPhase = phase * 2;
+    if (t >= 4 && t < 5.5) {
+      rightLift = 0;
+      leftLift = 0;
+      wristAmp = 0.0005;
+    }
+    if (t >= 5.5 && t < 6.3) {
+      wristAmp = 0.001;
+    }
+    frames.push(synthFrame(t, { leftLift, rightLift, wristPhase, wristAmp }));
+  }
+  const r = analyzeJumpSequence(frames, { windowEndSec: 12 });
+  const restart = r.events.filter((e) => e.judgment === JUDGE.RESTART_PREP);
+  const afterPause = r.events.filter(
+    (e) => e.foot === 'right' && e.time > 5.5 && e.time < 6.2
+  );
+  assert(
+    restart.length >= 1,
+    `中斷後第一個右腳應為重啟預備跳，得 ${restart.length}`
+  );
+  assert(
+    afterPause.every((e) => e.judgment !== JUDGE.SUCCESS),
+    '重啟預備跳時段右腳不應計成功'
+  );
+  console.log('OK 重啟預備跳不計');
+}
+
+function testSteppingGray() {
+  const frames = [];
+  const dt = 1 / 30;
+  let phase = 0;
+  for (let t = 0; t <= 4; t += dt) {
+    phase += Math.PI * 2 * 1.5 * dt;
+    const rightLift = Math.max(0, Math.sin(phase)) * 0.08;
+    const leftLift = Math.max(0, Math.sin(phase + Math.PI)) * 0.08;
+    frames.push(
+      synthFrame(t, {
+        leftLift,
+        rightLift,
+        wristPhase: 0,
+        wristAmp: 0.001,
+      })
+    );
+  }
+  const r = analyzeJumpSequence(frames, { windowEndSec: 4 });
+  assert(
+    r.rightSuccessCount === 0,
+    `踏步應不計分，得 ${r.rightSuccessCount}`
+  );
+  assert(
+    r.events.some(
+      (e) =>
+        e.judgment === JUDGE.GRAY ||
+        e.judgment === JUDGE.UNKNOWN ||
+        e.judgment === JUDGE.STUCK
+    ),
+    '應有灰色、未知或卡繩'
+  );
+  console.log('OK 踏步灰色');
+}
+
+function testFirstJumpCounts() {
+  const frames = [];
+  const dt = 1 / 30;
+  for (let t = 0; t <= 3; t += dt) {
+    const bump = Math.exp(-((t - 0.75) ** 2) / 0.02);
+    const rightLift = bump * 0.09;
+    const leftLift = 0;
+    const wristPhase = t * 8;
+    frames.push(
+      synthFrame(t, {
+        leftLift,
+        rightLift,
+        wristPhase,
+        wristAmp: t < 0.55 ? 0.002 : 0.04,
+      })
+    );
+  }
+  const r = analyzeJumpSequence(frames, {
+    windowEndSec: 3,
+    allowFirstJumpWithoutWrist: true,
+  });
+  assert(
+    r.rightSuccessCount >= 1,
+    `測驗開始第一跳應計算，得 ${r.rightSuccessCount}`
+  );
+  console.log('OK 測驗開始第一跳照算');
+}
+
+function run() {
+  testNormalAlternating();
+  testLeftStuckRightCounts();
+  testRightStuckNotCounted();
+  testRestartPrepNotCounted();
+  testSteppingGray();
+  testFirstJumpCounts();
+  if (process.exitCode === 1) {
+    console.error('部分測試失敗');
+    process.exit(1);
+  }
+  console.log('全部測試通過');
+}
+
+run();

@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <title>跳繩計算</title>
+    <link rel="stylesheet" href="style.css" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <header class="top-bar">
+      <button type="button" class="btn-home" id="btnQuickHome" aria-label="回測驗首頁">
+        回測驗
+      </button>
+      <h1>跳繩計算</h1>
+    </header>
+
+    <main>
+      <section id="panel-quiz" class="panel active">
+        <div class="card">
+          <h2>測驗設定</h2>
+          <p class="muted">正式成績只計右腳成功次數；左腳為參考不計分。</p>
+          <label>測驗時間</label>
+          <div class="chip-row" id="durationChips">
+            <button type="button" class="chip selected" data-sec="30">30 秒</button>
+            <button type="button" class="chip" data-sec="60">1 分鐘</button>
+            <button type="button" class="chip" data-sec="120">2 分鐘</button>
+          </div>
+          <label for="studentName">學生姓名或座號（可略過）</label>
+          <input type="text" id="studentName" placeholder="例如：3號 王小明" autocomplete="name" />
+        </div>
+
+        <div class="card">
+          <h2>靈敏度（儲存於本機）</h2>
+          <label>抬腳門檻 <span id="liftVal">5.0%</span></label>
+          <input type="range" id="liftThreshold" min="2" max="12" step="0.5" value="5" />
+          <label>手腕容忍 <span id="wristVal">0.15 秒</span></label>
+          <input type="range" id="wristTolerance" min="5" max="35" step="1" value="15" />
+          <label>最低信心 <span id="confVal">70%</span></label>
+          <input type="range" id="minConfidence" min="50" max="95" step="5" value="70" />
+          <button type="button" class="btn btn-secondary" id="btnImportSens">
+            匯入調校設定文字
+          </button>
+        </div>
+
+        <button type="button" class="btn btn-primary" id="btnOpenCamera">
+          開啟攝影機測驗
+        </button>
+        <button type="button" class="btn btn-secondary" id="btnGoVideo">
+          上傳影片分析
+        </button>
+        <label class="btn btn-secondary" id="labelCaptureVideo">
+          手機錄影備援（拍完自動分析）
+          <input
+            type="file"
+            id="inputCaptureVideo"
+            accept="video/*"
+            capture="environment"
+            class="hidden"
+          />
+        </label>
+      </section>
+
+      <section id="panel-exam" class="panel">
+        <div class="card">
+          <div class="video-wrap">
+            <video id="examVideo" playsinline muted></video>
+            <canvas id="examCanvas" class="hidden"></canvas>
+          </div>
+          <div class="hud">
+            <div>
+              <div class="label">剩餘秒數</div>
+              <div class="big" id="countdownDisplay">—</div>
+            </div>
+            <div>
+              <div class="label">右腳次數（計分）</div>
+              <div class="big" id="rightCountDisplay">0</div>
+            </div>
+          </div>
+          <div class="stats-row">
+            <div>左腳（參考）：<strong id="leftCountDisplay">0</strong></div>
+            <div>最近判定：<strong id="lastJudgeDisplay">—</strong></div>
+          </div>
+          <div id="modelStatus" class="status">模型尚未載入</div>
+          <div id="cameraStatus" class="status"></div>
+          <div id="examActions">
+            <button type="button" class="btn btn-primary" id="btnStartExam" disabled>
+              開始測驗
+            </button>
+            <button type="button" class="btn btn-secondary hidden" id="btnStopExam">
+              提早結束
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section id="panel-video" class="panel">
+        <div class="card">
+          <h2>上傳影片分析</h2>
+          <p class="muted">
+            影片僅在本機分析，不會上傳。計數時間窗為所選測驗秒數（預設從影片開頭起算前 N 秒；可設定起點秒數，可略過）。
+          </p>
+          <label for="videoFile">選擇 mp4 / mov / webm</label>
+          <input type="file" id="videoFile" accept="video/mp4,video/quicktime,video/webm,video/*" />
+          <label for="videoStartSec">分析起點（秒，可略過＝0）</label>
+          <input type="number" id="videoStartSec" min="0" step="0.1" value="0" />
+          <label>畫面方向</label>
+          <select id="rotationSelect">
+            <option value="auto">自動偵測</option>
+            <option value="0">不旋轉</option>
+            <option value="90">順時針 90°</option>
+            <option value="180">180°</option>
+            <option value="270">逆時針 90°</option>
+          </select>
+          <p id="rotationHint" class="status"></p>
+          <button type="button" class="btn btn-primary" id="btnAnalyzeVideo" disabled>
+            開始分析
+          </button>
+          <div class="progress-bar"><i id="videoProgress"></i></div>
+          <div id="videoAnalyzeStatus" class="status"></div>
+          <div class="video-wrap hidden" id="videoPreviewWrap">
+            <video id="analyzeVideo" playsinline muted></video>
+            <canvas id="analyzeCanvas"></canvas>
+          </div>
+        </div>
+        <div class="card hidden" id="resultCard">
+          <h2>分析結果</h2>
+          <p>右腳（計分）：<strong id="resultRight">0</strong></p>
+          <p>左腳（參考）：<strong id="resultLeft">0</strong></p>
+          <button type="button" class="btn btn-secondary" id="btnManualReview">
+            人工檢驗與匯出
+          </button>
+          <button type="button" class="btn btn-secondary" id="btnSaveRecord">
+            存入成績紀錄
+          </button>
+        </div>
+      </section>
+
+      <section id="panel-manual" class="panel">
+        <div class="card">
+          <h2>人工檢驗</h2>
+          <label for="manualRight">人工右腳次數（對照準確率）</label>
+          <input type="number" id="manualRight" min="0" step="1" placeholder="由教師現場計數" />
+          <p id="accuracyStats" class="status"></p>
+          <div class="timeline">
+            <table id="eventTable">
+              <thead>
+                <tr>
+                  <th>時間</th>
+                  <th>腳</th>
+                  <th>判定</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <button type="button" class="btn btn-secondary" id="btnAddEvent">新增漏判事件</button>
+          <button type="button" class="btn btn-secondary" id="btnExportJson">匯出診斷 JSON</button>
+          <button type="button" class="btn btn-secondary" id="btnExportCsv">匯出診斷 CSV</button>
+        </div>
+      </section>
+
+      <section id="panel-records" class="panel">
+        <div class="card">
+          <h2>成績紀錄</h2>
+          <p class="muted">
+            僅保存數字與設定摘要，不保存影片。繩子本身未偵測；建議斜前方 45°、3–4 公尺、全身入鏡拍攝。
+          </p>
+          <div id="recordsList"></div>
+          <button type="button" class="btn btn-secondary" id="btnExportRecordsCsv">
+            匯出成績 CSV
+          </button>
+        </div>
+      </section>
+
+      <section id="panel-help" class="panel help">
+        <div class="card">
+          <h2>使用說明</h2>
+          <ul>
+            <li>選擇測驗時間與學生資料後，點「開啟攝影機測驗」；瀏覽器會請求相機權限（優先後鏡頭）。</li>
+            <li>姿勢模型於背景載入，載入完成後可按「開始」；會以中文語音倒數並播放嗶聲。</li>
+            <li>若相機無法使用，可用「手機錄影備援」或上傳既有影片，皆在本機分析。</li>
+            <li>正式成績只看右腳成功；左腳與灰色／重啟預備跳等不計分。</li>
+            <li>影片分析可調方向；自動偵測若「不旋轉」分數 ≥ 0.55 則不建議改旋轉。</li>
+            <li>人工檢驗可修正事件並匯出 JSON/CSV 診斷（不含影片與姓名）。</li>
+          </ul>
+        </div>
+      </section>
+    </main>
+
+    <nav class="bottom-nav" aria-label="主要導覽">
+      <button type="button" data-panel="quiz" class="active">測驗</button>
+      <button type="button" data-panel="records">成績紀錄</button>
+      <button type="button" data-panel="help">使用說明</button>
+    </nav>
+
+    <script type="module" src="app.js"></script>
+  </body>
+</html>
