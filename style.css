@@ -176,6 +176,79 @@ input[type="range"] {
   display: block;
 }
 
+.video-wrap.exam-preview-wrap {
+  aspect-ratio: 3/4;
+  min-height: min(52vh, 480px);
+  max-height: 62vh;
+  margin-bottom: 8px;
+}
+
+@media (max-width: 480px) {
+  .video-wrap.exam-preview-wrap {
+    min-height: 48vh;
+  }
+}
+
+.video-wrap.exam-preview-wrap video {
+  position: relative;
+  z-index: 1;
+  object-fit: contain;
+  background: #000;
+}
+
+.video-wrap.exam-preview-wrap.mirror-preview video {
+  transform: scaleX(-1);
+}
+
+.exam-facing-label {
+  display: block;
+  margin-bottom: 6px;
+}
+
+.facing-hint {
+  font-size: 0.85rem;
+  margin: 8px 0 0;
+}
+
+.exam-recording-note {
+  font-size: 0.85rem;
+  margin: 0 0 10px;
+}
+
+.video-wrap.exam-replay-wrap {
+  aspect-ratio: 3/4;
+  max-height: 50vh;
+  margin-bottom: 10px;
+}
+
+.video-wrap.exam-replay-wrap video {
+  object-fit: contain;
+}
+
+.video-wrap.exam-preview-wrap canvas {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  object-fit: none;
+}
+
+.exam-near-preview {
+  margin: 4px 0 8px;
+}
+
+.exam-hud {
+  margin: 10px 0;
+}
+
+.exam-version {
+  margin: 0 0 10px;
+  text-align: center;
+}
+
 .hud {
   display: grid;
   grid-template-columns: 1fr 1fr;

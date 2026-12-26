@@ -7,7 +7,7 @@
       content="width=device-width, initial-scale=1, viewport-fit=cover"
     />
     <title>跳繩計算</title>
-    <link rel="stylesheet" href="style.css?v=20261226-2" />
+    <link rel="stylesheet" href="style.css?v=20261226-4" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link
       href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;600;700&display=swap"
@@ -50,6 +50,19 @@
           </button>
         </div>
 
+        <div class="card">
+          <label>測驗鏡頭</label>
+          <div class="chip-row" id="cameraFacingChips">
+            <button type="button" class="chip facing-chip selected" data-facing="environment">
+              後鏡頭（預設）
+            </button>
+            <button type="button" class="chip facing-chip" data-facing="user">前鏡頭</button>
+          </div>
+          <p class="muted facing-hint hidden" id="cameraMirrorHint">
+            前鏡頭預覽為鏡像方便站位；骨架標記已同步鏡像，跳繩判定仍用原始畫面座標，左右腳不會弄反。
+          </p>
+        </div>
+
         <button type="button" class="btn btn-primary" id="btnOpenCamera">
           開啟攝影機測驗
         </button>
@@ -69,12 +82,25 @@
       </section>
 
       <section id="panel-exam" class="panel">
+        <p class="muted exam-version">攝影機錄影版（12/26）</p>
         <div class="card">
-          <div class="video-wrap">
-            <video id="examVideo" playsinline muted></video>
-            <canvas id="examCanvas" class="hidden"></canvas>
+          <label class="exam-facing-label">測驗鏡頭</label>
+          <div class="chip-row" id="examCameraFacingChips">
+            <button type="button" class="chip facing-chip selected" data-facing="environment">
+              後鏡頭（預設）
+            </button>
+            <button type="button" class="chip facing-chip" data-facing="user">前鏡頭</button>
           </div>
-          <div class="hud">
+          <p class="muted facing-hint hidden" id="examCameraMirrorHint">
+            前鏡頭預覽為鏡像方便站位；骨架標記已同步鏡像，跳繩判定仍用原始畫面座標，左右腳不會弄反。
+          </p>
+          <div class="video-wrap exam-preview-wrap" id="examPreviewWrap">
+            <video id="examVideo" playsinline muted></video>
+            <canvas id="examCanvas" aria-hidden="true"></canvas>
+          </div>
+          <div id="cameraStatus" class="status exam-near-preview"></div>
+          <div id="modelStatus" class="status exam-near-preview">模型尚未載入</div>
+          <div class="hud exam-hud">
             <div>
               <div class="label">剩餘秒數</div>
               <div class="big" id="countdownDisplay">—</div>
@@ -88,8 +114,6 @@
             <div>左腳（參考）：<strong id="leftCountDisplay">0</strong></div>
             <div>最近判定：<strong id="lastJudgeDisplay">—</strong></div>
           </div>
-          <div id="modelStatus" class="status">模型尚未載入</div>
-          <div id="cameraStatus" class="status"></div>
           <div id="examActions">
             <button type="button" class="btn btn-primary" id="btnStartExam" disabled>
               開始測驗
@@ -99,6 +123,25 @@
             </button>
           </div>
         </div>
+        <div class="card hidden" id="examResultCard">
+          <h2>測驗結果</h2>
+          <p>右腳（計分）：<strong id="examResultRight">0</strong></p>
+          <p>左腳（參考）：<strong id="examResultLeft">0</strong></p>
+          <p class="muted exam-recording-note">錄影自按下「開始測驗」起（含語音倒數），便於對照計數起點。</p>
+          <div class="video-wrap exam-replay-wrap hidden" id="examRecordingSection">
+            <video id="examReplayVideo" controls playsinline></video>
+          </div>
+          <p id="examRecordingNotice" class="status hidden"></p>
+          <button type="button" class="btn btn-secondary hidden" id="btnDownloadExamRecording">
+            下載錄影影片
+          </button>
+          <button type="button" class="btn btn-secondary" id="btnExamManualReview">
+            查看詳細檢驗
+          </button>
+          <button type="button" class="btn btn-secondary" id="btnExamSaveRecord">
+            存入成績紀錄
+          </button>
+        </div>
       </section>
 
       <section id="panel-video" class="panel">
@@ -107,7 +150,7 @@
           <p class="muted">
             影片僅在本機分析，不會上傳。<strong>預設分析整支影片</strong>（與 Muse Space 一致）；可選分析起點，並可勾選「限制為所選測驗秒數」。手機錄影備援仍只算錄影開始後的前 N 秒測驗時間。
           </p>
-          <p class="muted">快取更新版（12/26）</p>
+          <p class="muted">攝影機錄影版（12/26）</p>
           <label for="videoFile">選擇 mp4 / mov / webm</label>
           <input type="file" id="videoFile" accept="video/mp4,video/quicktime,video/webm,video/*" />
           <label for="videoStartSec">分析起點（秒，可略過＝0）</label>
@@ -209,6 +252,6 @@
       <button type="button" data-panel="help">使用說明</button>
     </nav>
 
-    <script type="module" src="app.js?v=20261226-2"></script>
+    <script type="module" src="app.js?v=20261226-4"></script>
   </body>
 </html>
