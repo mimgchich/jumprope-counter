@@ -5,7 +5,7 @@ import {
   parseSensitivityText,
   DEFAULT_SENSITIVITY,
   JUDGE,
-} from './judge.js?v=20261226-11';
+} from './judge.js?v=20261226-12';
 
 const STORAGE_SENS = 'jumprope-sensitivity-v1';
 const STORAGE_RECORDS = 'jumprope-records-v1';
@@ -58,7 +58,7 @@ const FULL_BODY_LANDMARKS = [0, 11, 12, 15, 16, 23, 24, 27, 28];
 let examPreviewRaf = null;
 let examCounting = false;
 let examPhase = EXAM_PHASE.IDLE;
-/** @type {null | { id: number, cancelled: boolean, timers: number[], stableSince: number | null, manualBypass: boolean, voiceWarned: boolean, endCountSpoken: Set<number>, inLastFive: boolean, pendingLiveCount: number | null, liveCountSpeaking: boolean, lastAnnouncedRightCount: number }} */
+/** @type {null | { id: number, cancelled: boolean, timers: number[], stableSince: number | null, manualBypass: boolean, voiceWarned: boolean, endCountSpoken: Set<number>, inLastFive: boolean, pendingLiveCount: number | null, liveCountSpeaking: boolean, lastHudRightCount: number, lastAnnouncedLiveMilestone: number }} */
 let examSession = null;
 let examStartMedia = 0;
 let examOffscreenCanvas = null;
@@ -515,9 +515,13 @@ function drainLiveCountSpeech() {
   }
   examSession.pendingLiveCount = null;
   examSession.liveCountSpeaking = true;
+  examSession.lastAnnouncedLiveMilestone = Math.max(
+    examSession.lastAnnouncedLiveMilestone,
+    n
+  );
   speakZhTw(numberToZh(n), {
     interrupt: true,
-    rate: 1.85,
+    rate: 1.5,
     session: examSession,
     onend: () => {
       if (!examSession) return;
@@ -527,10 +531,19 @@ function drainLiveCountSpeech() {
   });
 }
 
+/** 右腳成功次數對應應播報的最大 5 的倍數（例：6→5、10→10）；不足 5 則 null */
+function liveCountMilestoneFor(rightCount) {
+  if (rightCount < 5) return null;
+  return Math.floor(rightCount / 5) * 5;
+}
+
 function announceLiveRightCount(count) {
   if (!examSession || examSession.cancelled || examPhase !== EXAM_PHASE.COUNTING) return;
   if (examSession.finalizing || examSession.inLastFive) return;
-  examSession.pendingLiveCount = count;
+  const milestone = liveCountMilestoneFor(count);
+  if (milestone == null) return;
+  if (milestone <= examSession.lastAnnouncedLiveMilestone) return;
+  examSession.pendingLiveCount = milestone;
   if (examSession.liveCountSpeaking) return;
   drainLiveCountSpeech();
 }
@@ -653,7 +666,8 @@ function newExamSession() {
     voiceWarned: false,
     endCountSpoken: new Set(),
     countdownStarted: false,
-    lastAnnouncedRightCount: 0,
+    lastHudRightCount: 0,
+    lastAnnouncedLiveMilestone: 0,
     inLastFive: false,
     pendingLiveCount: null,
     liveCountSpeaking: false,
@@ -978,9 +992,9 @@ function startExamPreviewLoop() {
                 const hudResult = runAnalysisOnBuffer(filtered);
                 if (
                   examSession &&
-                  hudResult.rightSuccessCount > examSession.lastAnnouncedRightCount
+                  hudResult.rightSuccessCount > examSession.lastHudRightCount
                 ) {
-                  examSession.lastAnnouncedRightCount = hudResult.rightSuccessCount;
+                  examSession.lastHudRightCount = hudResult.rightSuccessCount;
                   announceLiveRightCount(hudResult.rightSuccessCount);
                 }
                 updateExamHud(hudResult);
@@ -1757,7 +1771,8 @@ function beginCountingPhase() {
   examPhase = EXAM_PHASE.COUNTING;
   examSession.endCountSpoken = new Set();
   examSession.inLastFive = false;
-  examSession.lastAnnouncedRightCount = 0;
+  examSession.lastHudRightCount = 0;
+  examSession.lastAnnouncedLiveMilestone = 0;
   clearLiveCountSpeech();
   setExamPhaseOverlay('');
   $('countdownDisplay')?.closest('.exam-hud')?.classList.remove('countdown-text-long');
