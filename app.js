@@ -5,7 +5,7 @@ import {
   parseSensitivityText,
   DEFAULT_SENSITIVITY,
   JUDGE,
-} from './judge.js?v=20261226-10';
+} from './judge.js?v=20261226-11';
 
 const STORAGE_SENS = 'jumprope-sensitivity-v1';
 const STORAGE_RECORDS = 'jumprope-records-v1';
@@ -58,7 +58,7 @@ const FULL_BODY_LANDMARKS = [0, 11, 12, 15, 16, 23, 24, 27, 28];
 let examPreviewRaf = null;
 let examCounting = false;
 let examPhase = EXAM_PHASE.IDLE;
-/** @type {null | { id: number, cancelled: boolean, timers: number[], stableSince: number | null, manualBypass: boolean, voiceWarned: boolean, endCountSpoken: Set<number> }} */
+/** @type {null | { id: number, cancelled: boolean, timers: number[], stableSince: number | null, manualBypass: boolean, voiceWarned: boolean, endCountSpoken: Set<number>, inLastFive: boolean, pendingLiveCount: number | null, liveCountSpeaking: boolean, lastAnnouncedRightCount: number }} */
 let examSession = null;
 let examStartMedia = 0;
 let examOffscreenCanvas = null;
@@ -342,12 +342,43 @@ function beep(freq = 880, duration = 0.12) {
   }
 }
 
-function durationAnnounceText(durationSec) {
-  if (durationSec === 30) return '跑步跳三十秒';
-  if (durationSec === 60) return '跑步跳一分鐘';
-  if (durationSec === 120) return '跑步跳兩分鐘';
-  return `跑步跳${durationSec}秒`;
+const ZH_DIGITS = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+
+/** 0–999 阿拉伯數字轉中文讀法（如三十、三十一、一百零五） */
+function numberToZh(n) {
+  if (!Number.isFinite(n) || n < 0 || n > 999) return String(n);
+  if (n === 0) return '零';
+  if (n < 10) return ZH_DIGITS[n];
+  if (n < 20) return n === 10 ? '十' : `十${ZH_DIGITS[n % 10]}`;
+  if (n < 100) {
+    const tens = Math.floor(n / 10);
+    const ones = n % 10;
+    return `${ZH_DIGITS[tens]}十${ones ? ZH_DIGITS[ones] : ''}`;
+  }
+  const hundreds = Math.floor(n / 100);
+  const rest = n % 100;
+  const head = `${ZH_DIGITS[hundreds]}百`;
+  if (rest === 0) return head;
+  if (rest < 10) return `${head}零${ZH_DIGITS[rest]}`;
+  if (rest < 20) {
+    return rest === 10 ? `${head}一十` : `${head}一十${ZH_DIGITS[rest % 10]}`;
+  }
+  const tens = Math.floor(rest / 10);
+  const ones = rest % 10;
+  return `${head}${ZH_DIGITS[tens]}十${ones ? ZH_DIGITS[ones] : ''}`;
 }
+
+function examResultAnnounceText(durationSec, rightCount) {
+  const rightZh = numberToZh(rightCount);
+  if (durationSec === 30) return `三十秒跑步跳，右腳${rightZh}下`;
+  if (durationSec === 60) return `一分鐘跑步跳，右腳${rightZh}下`;
+  if (durationSec === 120) return `兩分鐘跑步跳，右腳${rightZh}下`;
+  return `${numberToZh(durationSec)}秒跑步跳，右腳${rightZh}下`;
+}
+
+const PRE_COUNTDOWN_DIGITS = ['5', '4', '3', '2', '1'];
+const PRE_COUNTDOWN_SPEAK = ['五', '四', '三', '二', '一'];
+const END_COUNTDOWN_SPEAK = { 5: '五', 4: '四', 3: '三', 2: '二', 1: '一' };
 
 let speechVoicesCache = [];
 let speechVoicesListenerReady = false;
@@ -418,7 +449,7 @@ function hideVoiceFallbackHint() {
   el.classList.add('hidden');
 }
 
-function speakZhTw(text, { interrupt = false, session = examSession, onend } = {}) {
+function speakZhTw(text, { interrupt = false, session = examSession, onend, rate = 1.05 } = {}) {
   let backupId = null;
   let ended = false;
   const finish = () => {
@@ -440,7 +471,7 @@ function speakZhTw(text, { interrupt = false, session = examSession, onend } = {
     u.lang = 'zh-TW';
     const voice = pickZhTwVoice();
     if (voice) u.voice = voice;
-    u.rate = 1.05;
+    u.rate = rate;
     u.onend = finish;
     u.onerror = () => {
       if (session && !session.voiceWarned) {
@@ -460,6 +491,48 @@ function speakZhTw(text, { interrupt = false, session = examSession, onend } = {
     }
     finish();
   }
+}
+
+function clearLiveCountSpeech() {
+  if (!examSession) return;
+  examSession.pendingLiveCount = null;
+  examSession.liveCountSpeaking = false;
+}
+
+function drainLiveCountSpeech() {
+  if (!examSession || examSession.cancelled || examPhase !== EXAM_PHASE.COUNTING) {
+    clearLiveCountSpeech();
+    return;
+  }
+  if (examSession.finalizing || examSession.inLastFive) {
+    clearLiveCountSpeech();
+    return;
+  }
+  const n = examSession.pendingLiveCount;
+  if (n == null) {
+    examSession.liveCountSpeaking = false;
+    return;
+  }
+  examSession.pendingLiveCount = null;
+  examSession.liveCountSpeaking = true;
+  speakZhTw(numberToZh(n), {
+    interrupt: true,
+    rate: 1.85,
+    session: examSession,
+    onend: () => {
+      if (!examSession) return;
+      examSession.liveCountSpeaking = false;
+      drainLiveCountSpeech();
+    },
+  });
+}
+
+function announceLiveRightCount(count) {
+  if (!examSession || examSession.cancelled || examPhase !== EXAM_PHASE.COUNTING) return;
+  if (examSession.finalizing || examSession.inLastFive) return;
+  examSession.pendingLiveCount = count;
+  if (examSession.liveCountSpeaking) return;
+  drainLiveCountSpeech();
 }
 
 function setCountdownScreenText(text, { overlayTone } = {}) {
@@ -579,8 +652,11 @@ function newExamSession() {
     manualBypass: false,
     voiceWarned: false,
     endCountSpoken: new Set(),
-    endFiveAnnounced: false,
     countdownStarted: false,
+    lastAnnouncedRightCount: 0,
+    inLastFive: false,
+    pendingLiveCount: null,
+    liveCountSpeaking: false,
     finalizing: false,
     positionTimeoutId: null,
   };
@@ -899,7 +975,15 @@ function startExamPreviewLoop() {
                 const filtered = state.landmarkBuffer.filter(
                   (f) => f.t <= state.durationSec
                 );
-                updateExamHud(runAnalysisOnBuffer(filtered));
+                const hudResult = runAnalysisOnBuffer(filtered);
+                if (
+                  examSession &&
+                  hudResult.rightSuccessCount > examSession.lastAnnouncedRightCount
+                ) {
+                  examSession.lastAnnouncedRightCount = hudResult.rightSuccessCount;
+                  announceLiveRightCount(hudResult.rightSuccessCount);
+                }
+                updateExamHud(hudResult);
               }
             }
           }
@@ -911,7 +995,7 @@ function startExamPreviewLoop() {
           );
           camStatus.classList.add('error');
           if (examPhase === EXAM_PHASE.COUNTING) {
-            endCountingPhase(false);
+            endCountingPhase('early');
           } else {
             cancelExamSession(friendlyAnalyzeError(e).replace(/^分析失敗：/, '測驗中斷：'));
           }
@@ -1644,24 +1728,21 @@ function startPreCountdownSequence() {
   manualBtn?.classList.remove('visible-timeout');
   syncExamActionButtons();
   setExamPhaseOverlay('準備倒數');
-  const announce = durationAnnounceText(state.durationSec);
-  setCountdownScreenText(announce);
-  speakZhTw(announce, { session: examSession });
-  const digits = ['5', '4', '3', '2', '1'];
-  const digitSpeak = ['五', '四', '三', '二', '一'];
+  setCountdownScreenText('定位完成');
+  speakZhTw('定位完成', { session: examSession });
   let tick = 0;
   registerExamInterval(() => {
     if (!examSession || examSession.cancelled || examPhase !== EXAM_PHASE.PRE_COUNTDOWN) {
       return;
     }
     tick += 1;
-    if (tick <= digits.length) {
-      const label = digits[tick - 1];
+    if (tick <= PRE_COUNTDOWN_DIGITS.length) {
+      const label = PRE_COUNTDOWN_DIGITS[tick - 1];
       setCountdownScreenText(label);
-      speakZhTw(digitSpeak[tick - 1], { session: examSession });
+      speakZhTw(PRE_COUNTDOWN_SPEAK[tick - 1], { session: examSession });
       return;
     }
-    if (tick === digits.length + 1) {
+    if (tick === PRE_COUNTDOWN_DIGITS.length + 1) {
       setCountdownScreenText('開始', { overlayTone: 'ok' });
       speakZhTw('開始', { session: examSession });
       beep(1200, 0.18);
@@ -1675,7 +1756,9 @@ function beginCountingPhase() {
   clearExamSessionTimers();
   examPhase = EXAM_PHASE.COUNTING;
   examSession.endCountSpoken = new Set();
-  examSession.endFiveAnnounced = false;
+  examSession.inLastFive = false;
+  examSession.lastAnnouncedRightCount = 0;
+  clearLiveCountSpeech();
   setExamPhaseOverlay('');
   $('countdownDisplay')?.closest('.exam-hud')?.classList.remove('countdown-text-long');
   syncExamActionButtons();
@@ -1694,41 +1777,45 @@ function beginCountingPhase() {
     const elapsed = (performance.now() - t0) / 1000;
     const remain = Math.max(0, state.durationSec - elapsed);
     if (remain > 5.05) {
+      examSession.inLastFive = false;
       const display = $('countdownDisplay');
       if (display) display.textContent = remain.toFixed(1);
       setExamPhaseOverlay('');
     } else {
-      if (!examSession.endFiveAnnounced) {
-        examSession.endFiveAnnounced = true;
-        setExamPhaseOverlay('最後5秒', 'warn');
-        $('countdownDisplay').textContent = '最後5秒';
-        speakZhTw('最後五秒', { session: examSession });
-      } else {
-        const sec = Math.min(5, Math.max(1, Math.ceil(remain - 0.001)));
-        $('countdownDisplay').textContent = String(sec);
-        setExamPhaseOverlay(String(sec), 'warn');
-        if (!examSession.endCountSpoken.has(sec)) {
-          examSession.endCountSpoken.add(sec);
-          const speakMap = { 5: '五', 4: '四', 3: '三', 2: '二', 1: '一' };
-          speakZhTw(speakMap[sec] || String(sec), { session: examSession });
-        }
+      examSession.inLastFive = true;
+      clearLiveCountSpeech();
+      const sec = Math.min(5, Math.max(1, Math.ceil(remain - 0.001)));
+      $('countdownDisplay').textContent = String(sec);
+      setExamPhaseOverlay(String(sec), 'warn');
+      if (!examSession.endCountSpoken.has(sec)) {
+        examSession.endCountSpoken.add(sec);
+        speakZhTw(END_COUNTDOWN_SPEAK[sec] || String(sec), {
+          interrupt: true,
+          session: examSession,
+        });
       }
     }
     if (remain <= 0) {
       if (examSession.finalizing) return;
       examSession.finalizing = true;
+      prepareExamCountingStop();
       setCountdownScreenText('停', { overlayTone: 'warn' });
-      speakZhTw('停', { session: examSession });
+      clearLiveCountSpeech();
+      try {
+        window.speechSynthesis?.cancel();
+      } catch {
+      }
+      speakZhTw('停', {
+        interrupt: true,
+        session: examSession,
+        onend: () => speakExamResultAndFinalize('complete'),
+      });
       beep(440, 0.25);
-      endCountingPhase(true);
     }
   }, 100);
 }
 
-function endCountingPhase(fromTimer) {
-  if (!fromTimer) {
-    beep(440, 0.25);
-  }
+function prepareExamCountingStop() {
   state.examRunning = false;
   examCounting = false;
   examPhase = EXAM_PHASE.IDLE;
@@ -1737,10 +1824,40 @@ function endCountingPhase(fromTimer) {
     examTimer = null;
   }
   clearExamSessionTimers();
-  if (examSession) examSession.cancelled = true;
   syncExamActionButtons();
   setExamPhaseOverlay('');
-  finalizeExamSession(fromTimer ? 'complete' : 'early');
+}
+
+function speakExamResultAndFinalize(mode) {
+  const filtered = state.landmarkBuffer.filter((f) => f.t <= state.durationSec);
+  const result = runAnalysisOnBuffer(filtered, { testStartTime: 0, windowEndSec: state.durationSec });
+  updateExamHud(result);
+  const resultText = examResultAnnounceText(state.durationSec, result.rightSuccessCount);
+  speakZhTw(resultText, {
+    session: examSession,
+    onend: () => {
+      if (examSession) examSession.cancelled = true;
+      finalizeExamSession(mode);
+    },
+  });
+}
+
+function endCountingPhase(finalizeMode = 'early') {
+  if (examSession?.finalizing) return;
+  if (examSession) examSession.finalizing = true;
+  prepareExamCountingStop();
+  setCountdownScreenText('停', { overlayTone: 'warn' });
+  clearLiveCountSpeech();
+  try {
+    window.speechSynthesis?.cancel();
+  } catch {
+  }
+  speakZhTw('停', {
+    interrupt: true,
+    session: examSession,
+    onend: () => speakExamResultAndFinalize(finalizeMode),
+  });
+  beep(440, 0.25);
 }
 
 async function cancelExamSession(reasonText) {
@@ -1780,7 +1897,7 @@ async function cancelExamSession(reasonText) {
 
 function onExamStopClick() {
   if (examPhase === EXAM_PHASE.COUNTING) {
-    endCountingPhase(false);
+    endCountingPhase('early');
     return;
   }
   if (
