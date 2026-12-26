@@ -11,6 +11,7 @@ import {
   recordingHasSavedSubtitles,
   buildPreCountdownSubtitleTimeline,
   buildRecordingSubtitleTimeline,
+  recordingSubtitleEndsWithStopAtWindow,
   subtitleAtTime,
   examResultAnnounceText,
   numberToZh,
@@ -600,10 +601,58 @@ function testSubtitleEndCountdownAndStopResult() {
   assert(subtitleAtTime(entries, 5) === '五', '最後五秒：五');
   assert(subtitleAtTime(entries, 9) === '一', '最後五秒：一');
   assert(subtitleAtTime(entries, 10) === '停', '結束：停');
+  assert(
+    recordingSubtitleEndsWithStopAtWindow(entries, { durationSec: 10 }),
+    '錄影字幕軸最後一筆為停且時間=窗結尾'
+  );
+  assert(
+    subtitleAtTime(entries, 10.001) === '停',
+    '停後回放仍顯示停（不含結果句）'
+  );
+  const withResult = buildRecordingSubtitleTimeline({
+    durationSec: 10,
+    events: [],
+    rightCount: 0,
+    includeResultSubtitle: true,
+  });
   const resultText = examResultAnnounceText(10, 0);
   assert(resultText.includes('十秒'), '結果句秒數');
-  assert(subtitleAtTime(entries, 10.001) === resultText, '結果句緊接停');
-  console.log('OK 字幕：最後五秒、停、結果句');
+  assert(subtitleAtTime(withResult, 10.001) === resultText, '即時可選結果句字幕');
+  console.log('OK 字幕：最後五秒、停、停即停錄回放');
+}
+
+function testRecordingSubtitleStopIsLastAtWindowEnd() {
+  const full = buildRecordingSubtitleTimeline({
+    durationSec: 30,
+    events: [],
+    rightCount: 0,
+  });
+  assert(
+    recordingSubtitleEndsWithStopAtWindow(full, { durationSec: 30 }),
+    '滿窗錄影：最後一筆停於 30 秒'
+  );
+  const early = buildRecordingSubtitleTimeline({
+    durationSec: 30,
+    events: [],
+    rightCount: 0,
+    elapsedSec: 14.2,
+  });
+  assert(
+    recordingSubtitleEndsWithStopAtWindow(early, {
+      durationSec: 30,
+      elapsedSec: 14.2,
+    }),
+    '提早停：最後一筆停於結束時刻'
+  );
+  const afterStop = analyzeJumpSequence(alternatingNormal(10, 1.2, 30), {
+    testStartTime: 0,
+    windowEndSec: 6,
+  });
+  assert(
+    afterStop.events.every((e) => e.time <= 6 + 0.01),
+    '停後事件不計入時間軸'
+  );
+  console.log('OK 錄影字幕停於窗結尾與停後事件排除');
 }
 
 function testSubtitleSeekBackward() {
@@ -701,6 +750,7 @@ function run() {
   testPreCountdownSubtitleSequence();
   testSubtitleLiveCountMilestones();
   testSubtitleEndCountdownAndStopResult();
+  testRecordingSubtitleStopIsLastAtWindowEnd();
   testSubtitleSeekBackward();
   testSubtitleEmptyTimeline();
   testRecordingHasSavedSubtitlesBoundary();

@@ -684,6 +684,7 @@ export function buildRecordingSubtitleTimeline({
   events,
   rightCount,
   elapsedSec,
+  includeResultSubtitle = false,
 }) {
   const dur = Math.max(0, Number(durationSec) || 0);
   const windowSec =
@@ -714,14 +715,34 @@ export function buildRecordingSubtitleTimeline({
 
   const stopAt = windowSec >= dur - 0.001 ? dur : windowSec;
   entries.push({ time: stopAt, text: '停' });
-  entries.push({
-    time: stopAt + 0.001,
-    text: examResultAnnounceText(dur, rc),
-    kind: 'result',
-    dur: SUBTITLE_RESULT_HOLD_SEC,
-  });
+  if (includeResultSubtitle) {
+    entries.push({
+      time: stopAt + 0.001,
+      text: examResultAnnounceText(dur, rc),
+      kind: 'result',
+      dur: SUBTITLE_RESULT_HOLD_SEC,
+    });
+  }
   entries.sort((a, b) => a.time - b.time || 0);
   return entries;
+}
+
+/** 錄影保存字幕軸：最後一筆應為「停」，時間為計數窗結尾 */
+export function recordingSubtitleEndsWithStopAtWindow(
+  entries,
+  { durationSec, elapsedSec } = {}
+) {
+  if (!entries?.length) return false;
+  const sorted = [...entries].sort((a, b) => a.time - b.time || 0);
+  const last = sorted[sorted.length - 1];
+  if (last?.text !== '停') return false;
+  const dur = Math.max(0, Number(durationSec) || 0);
+  const windowSec =
+    elapsedSec != null && Number.isFinite(elapsedSec)
+      ? Math.min(dur, Math.max(0, elapsedSec))
+      : dur;
+  const stopAt = windowSec >= dur - 0.001 ? dur : windowSec;
+  return Math.abs(last.time - stopAt) < 0.002;
 }
 
 /** 上傳分析：依測驗窗由事件推算字幕（同 buildRecordingSubtitleTimeline） */

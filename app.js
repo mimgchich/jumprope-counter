@@ -16,7 +16,7 @@ import {
   buildInferredExamSubtitleTimeline,
   subtitleAtTime,
   recordingHasSavedSubtitles,
-} from './judge.js?v=20261226-18';
+} from './judge.js?v=20261227-1';
 
 const STORAGE_SENS = 'jumprope-sensitivity-v1';
 const STORAGE_RECORDS = 'jumprope-records-v1';
@@ -190,6 +190,8 @@ const state = {
   examRecordingCameraFacing: null,
   lastAnalyzeMediaStartAt: 0,
   recordingError: null,
+  examRecordingStopPromise: null,
+  examCountingStopSec: null,
   examRunning: false,
   landmarkBuffer: [],
   events: [],
@@ -672,6 +674,8 @@ function newExamSession() {
     lastOverlayEventIndex: -1,
     preCountdownAnchorMs: null,
     countingAnchorMs: null,
+    countingStopSec: null,
+    recordingStopRequested: false,
     liveSubtitleEntries: null,
   };
   return examSession;
@@ -750,19 +754,69 @@ function updateLiveExamSubtitleFromClock() {
   }
 }
 
+function examCountingWindowEndSec() {
+  if (state.examCountingStopSec != null) return state.examCountingStopSec;
+  if (examSession?.countingStopSec != null) return examSession.countingStopSec;
+  return state.durationSec;
+}
+
 function refreshExamLiveSubtitleEntries(elapsedSec) {
   if (!examSession) return;
-  const filtered = state.landmarkBuffer.filter((f) => f.t <= state.durationSec);
+  const stopSec = examCountingWindowEndSec();
+  const filtered = state.landmarkBuffer.filter((f) => f.t <= stopSec);
+  let windowElapsed = elapsedSec;
+  if (
+    examPhase === EXAM_PHASE.COUNTING &&
+    examSession.countingAnchorMs != null &&
+    Number.isFinite(elapsedSec)
+  ) {
+    const wallElapsed =
+      (performance.now() - examSession.countingAnchorMs) / 1000;
+    windowElapsed = Math.min(
+      stopSec,
+      Math.max(elapsedSec, wallElapsed)
+    );
+  }
   const partial = analyzeBufferWithoutState(filtered, {
     testStartTime: 0,
-    windowEndSec: state.durationSec,
+    windowEndSec: stopSec,
   });
   examSession.liveSubtitleEntries = buildRecordingSubtitleTimeline({
     durationSec: state.durationSec,
     events: partial.events,
     rightCount: partial.rightSuccessCount,
-    elapsedSec,
+    elapsedSec: windowElapsed,
   });
+}
+
+function sealExamCountingStopAndStopRecording() {
+  if (!examSession || examSession.recordingStopRequested) {
+    if (!state.examRecordingStopPromise && state.mediaRecorder?.state === 'recording') {
+      state.examRecordingStopPromise = stopExamRecording();
+    }
+    return state.examRecordingStopPromise;
+  }
+  examSession.recordingStopRequested = true;
+  const stopSec =
+    examSession.countingStopSec != null
+      ? examSession.countingStopSec
+      : Math.min(
+          state.durationSec,
+          examSession.countingAnchorMs != null
+            ? Math.max(
+                0,
+                (performance.now() - examSession.countingAnchorMs) / 1000
+              )
+            : state.durationSec
+        );
+  examSession.countingStopSec = stopSec;
+  state.examCountingStopSec = stopSec;
+  refreshExamLiveSubtitleEntries(stopSec);
+  setLiveExamSubtitle('停');
+  if (!state.examRecordingStopPromise) {
+    state.examRecordingStopPromise = stopExamRecording();
+  }
+  return state.examRecordingStopPromise;
 }
 
 function countingElapsedFromBuffer(buffer) {
@@ -1279,7 +1333,7 @@ function startExamPreviewLoop() {
           landmarks = res?.landmarks?.[0] || null;
           if (landmarks) {
             const t = Math.max(0, video.currentTime - examStartMedia);
-            if (t <= state.durationSec + 0.5) {
+            if (t <= state.durationSec) {
               state.landmarkBuffer.push({
                 t,
                 landmarks,
@@ -1516,9 +1570,7 @@ async function saveExamRecordingToIdb(blob, result) {
       durationSec: state.durationSec,
       events: result.events,
       rightCount: result.rightSuccessCount,
-      elapsedSec: countingElapsedFromBuffer(
-        state.landmarkBuffer.filter((f) => f.t <= state.durationSec)
-      ),
+      elapsedSec: state.examCountingStopSec ?? state.durationSec,
     }),
     mime,
     filename: formatExamRecordingFilename(
@@ -1779,6 +1831,8 @@ function releaseExamRecording() {
   state.examRecordingSubtitles = null;
   state.examRecordingCameraFacing = null;
   state.recordingError = null;
+  state.examRecordingStopPromise = null;
+  state.examCountingStopSec = null;
   state.recorderChunks = [];
   if (state.mediaRecorder && state.mediaRecorder.state !== 'inactive') {
     try {
@@ -1797,6 +1851,8 @@ function releaseExamRecording() {
 
 function startExamRecording() {
   state.recordingError = null;
+  state.examRecordingStopPromise = null;
+  state.examCountingStopSec = null;
   state.recorderChunks = [];
   if (!state.stream) return;
   if (typeof MediaRecorder === 'undefined') {
@@ -2280,6 +2336,10 @@ function beginCountingPhase() {
   examSession.lastAnnouncedLiveMilestone = 0;
   examSession.lastOverlayEventIndex = -1;
   examSession.countingAnchorMs = performance.now();
+  state.examCountingStopSec = null;
+  examSession.countingStopSec = null;
+  examSession.recordingStopRequested = false;
+  state.examRecordingStopPromise = null;
   examSession.liveSubtitleEntries = buildRecordingSubtitleTimeline({
     durationSec: state.durationSec,
     events: [],
@@ -2326,8 +2386,10 @@ function beginCountingPhase() {
     if (remain <= 0) {
       if (examSession.finalizing) return;
       examSession.finalizing = true;
+      examSession.countingStopSec = state.durationSec;
       prepareExamCountingStop();
       setCountdownScreenText('停', { overlayTone: 'warn' });
+      sealExamCountingStopAndStopRecording();
       clearLiveCountSpeech();
       try {
         window.speechSynthesis?.cancel();
@@ -2357,15 +2419,19 @@ function prepareExamCountingStop() {
 }
 
 function speakExamResultAndFinalize(mode) {
-  const filtered = state.landmarkBuffer.filter((f) => f.t <= state.durationSec);
-  const result = runAnalysisOnBuffer(filtered, { testStartTime: 0, windowEndSec: state.durationSec });
-  const elapsed = countingElapsedFromBuffer(filtered);
+  const stopSec = examCountingWindowEndSec();
+  const filtered = state.landmarkBuffer.filter((f) => f.t <= stopSec);
+  const result = runAnalysisOnBuffer(filtered, {
+    testStartTime: 0,
+    windowEndSec: stopSec,
+  });
   if (examSession) {
     examSession.liveSubtitleEntries = buildRecordingSubtitleTimeline({
       durationSec: state.durationSec,
       events: result.events,
       rightCount: result.rightSuccessCount,
-      elapsedSec: elapsed,
+      elapsedSec: stopSec,
+      includeResultSubtitle: true,
     });
     updateLiveExamSubtitleFromClock();
   }
@@ -2385,6 +2451,7 @@ function endCountingPhase(finalizeMode = 'early') {
   if (examSession) examSession.finalizing = true;
   prepareExamCountingStop();
   setCountdownScreenText('停', { overlayTone: 'warn' });
+  sealExamCountingStopAndStopRecording();
   clearLiveCountSpeech();
   try {
     window.speechSynthesis?.cancel();
@@ -2459,17 +2526,22 @@ function onManualStartCountdown() {
 }
 
 async function finalizeExamSession(mode = 'complete') {
-  const blob = await stopExamRecording();
-  const filtered = state.landmarkBuffer.filter((f) => f.t <= state.durationSec);
-  const result = runAnalysisOnBuffer(filtered, { testStartTime: 0, windowEndSec: state.durationSec });
-  const filteredForSave = state.landmarkBuffer.filter((f) => f.t <= state.durationSec);
-  const elapsedSave = countingElapsedFromBuffer(filteredForSave);
+  const stopPromise =
+    state.examRecordingStopPromise ?? stopExamRecording();
+  const blob = await stopPromise;
+  state.examRecordingStopPromise = null;
+  const stopSec = examCountingWindowEndSec();
+  const filtered = state.landmarkBuffer.filter((f) => f.t <= stopSec);
+  const result = runAnalysisOnBuffer(filtered, {
+    testStartTime: 0,
+    windowEndSec: stopSec,
+  });
   state.examRecordingTimeline = slimTimelineEvents(result.events);
   state.examRecordingSubtitles = buildRecordingSubtitleTimeline({
     durationSec: state.durationSec,
     events: result.events,
     rightCount: result.rightSuccessCount,
-    elapsedSec: elapsedSave,
+    elapsedSec: stopSec,
   });
   state.examRecordingCameraFacing = state.cameraFacing;
   updateExamHud(result);
@@ -2485,6 +2557,7 @@ async function finalizeExamSession(mode = 'complete') {
     }
     await refreshSavedRecordingsUi();
   }
+  state.examCountingStopSec = null;
   $('examResultCard').classList.remove('hidden');
   const camStatus = $('cameraStatus');
   camStatus.textContent =
