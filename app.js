@@ -5,7 +5,7 @@ import {
   parseSensitivityText,
   DEFAULT_SENSITIVITY,
   JUDGE,
-} from './judge.js?v=20261226-9';
+} from './judge.js?v=20261226-10';
 
 const STORAGE_SENS = 'jumprope-sensitivity-v1';
 const STORAGE_RECORDS = 'jumprope-records-v1';
@@ -1152,6 +1152,39 @@ async function clearAllSavedRecordingsInIdb() {
   }
 }
 
+async function deleteRecordingFromIdb(id) {
+  const db = await openRecordingDb();
+  if (!db) return false;
+  try {
+    const tx = db.transaction(RECORDING_STORE_NAME, 'readwrite');
+    tx.objectStore(RECORDING_STORE_NAME).delete(id);
+    await idbTxComplete(tx);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function revokeSavedPreviewForId(id) {
+  const prev = recordingStorage.previewUrls.get(id);
+  if (prev) {
+    try {
+      URL.revokeObjectURL(prev);
+    } catch {
+    }
+    recordingStorage.previewUrls.delete(id);
+  }
+  const idStr = String(id);
+  document.querySelectorAll('.saved-recordings-card [data-role="preview"]').forEach((v) => {
+    if (v.dataset.savedRecordingId !== idStr) return;
+    v.pause();
+    v.removeAttribute('src');
+    v.load();
+    delete v.dataset.savedRecordingId;
+    v.closest('[data-role="preview-wrap"]')?.classList.add('hidden');
+  });
+}
+
 function revokeSavedPreviewUrls() {
   for (const url of recordingStorage.previewUrls.values()) {
     try {
@@ -1195,6 +1228,7 @@ function renderSavedRecordingsListHtml(list) {
       <div class="saved-recording-actions">
         <button type="button" class="btn btn-secondary btn-saved-play" data-id="${meta.id}">回放</button>
         <button type="button" class="btn btn-secondary btn-saved-download" data-id="${meta.id}">下載</button>
+        <button type="button" class="btn btn-danger btn-saved-delete" data-id="${meta.id}">刪除</button>
       </div>
     </div>`
     )
@@ -1229,6 +1263,7 @@ async function playSavedRecording(id, cardEl) {
   const wrap = cardEl?.querySelector('[data-role="preview-wrap"]');
   const video = cardEl?.querySelector('[data-role="preview"]');
   if (!wrap || !video) return;
+  video.dataset.savedRecordingId = String(id);
   video.src = url;
   wrap.classList.remove('hidden');
   video.play().catch(() => {});
@@ -1240,6 +1275,24 @@ async function downloadSavedRecording(id) {
   const blob = await getRecordingBlobFromIdb(id);
   if (!blob) return;
   downloadBlob(blob, meta.filename || `jumprope-recording-${id}.webm`);
+}
+
+async function deleteSavedRecordingWithConfirm(id) {
+  const meta = recordingStorage.savedList.find((m) => m.id === id);
+  if (!meta) return;
+  const detail = formatSavedRecordingLabel(meta);
+  if (
+    !confirm(
+      `確定要刪除這支保留錄影嗎？\n${detail}\n此動作無法復原。`
+    )
+  ) {
+    return;
+  }
+  revokeSavedPreviewForId(id);
+  if (recordingStorage.mode === 'idb') {
+    await deleteRecordingFromIdb(id);
+  }
+  await refreshSavedRecordingsUi();
 }
 
 async function clearSavedRecordingsWithConfirm() {
@@ -1265,10 +1318,13 @@ function bindSavedRecordingsUi() {
       list.addEventListener('click', async (e) => {
         const playBtn = e.target.closest('.btn-saved-play');
         const dlBtn = e.target.closest('.btn-saved-download');
+        const delBtn = e.target.closest('.btn-saved-delete');
         if (playBtn?.dataset.id) {
           await playSavedRecording(Number(playBtn.dataset.id), card);
         } else if (dlBtn?.dataset.id) {
           await downloadSavedRecording(Number(dlBtn.dataset.id));
+        } else if (delBtn?.dataset.id) {
+          await deleteSavedRecordingWithConfirm(Number(delBtn.dataset.id));
         }
       });
     }

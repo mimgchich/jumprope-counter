@@ -331,6 +331,12 @@ input[type="range"] {
   min-width: 5.5rem;
 }
 
+.saved-recording-actions .btn-saved-delete {
+  flex: 0 1 auto;
+  min-width: 4.5rem;
+  border: 1px solid var(--danger);
+}
+
 .video-wrap.saved-replay-wrap {
   aspect-ratio: 3/4;
   max-height: 40vh;
