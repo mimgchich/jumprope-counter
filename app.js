@@ -5,7 +5,7 @@ import {
   parseSensitivityText,
   DEFAULT_SENSITIVITY,
   JUDGE,
-} from './judge.js?v=20261226-4';
+} from './judge.js?v=20261226-5';
 
 const STORAGE_SENS = 'jumprope-sensitivity-v1';
 const STORAGE_RECORDS = 'jumprope-records-v1';
@@ -155,6 +155,88 @@ const state = {
 
 const $ = (id) => document.getElementById(id);
 
+const VERSION_BAR_PANELS = new Set(['quiz', 'exam']);
+
+function readAppVersionFromRoot(rootEl) {
+  const el = rootEl || document.documentElement;
+  return {
+    version: el.getAttribute('data-app-version') || '',
+    label: el.getAttribute('data-app-version-label') || '',
+    updated: el.getAttribute('data-app-updated') || '',
+  };
+}
+
+function formatCurrentVersionLine() {
+  const { label, updated } = readAppVersionFromRoot();
+  return `目前版本：${label}・更新時間 ${updated}`;
+}
+
+function parseVersionFromIndexHtml(htmlText) {
+  const doc = new DOMParser().parseFromString(htmlText, 'text/html');
+  const root = doc.documentElement;
+  return {
+    version: root.getAttribute('data-app-version') || '',
+    label: root.getAttribute('data-app-version-label') || '',
+  };
+}
+
+function syncVersionBarVisibility(panelName) {
+  const bar = $('appVersionBar');
+  if (!bar) return;
+  bar.classList.toggle('hidden', !VERSION_BAR_PANELS.has(panelName));
+}
+
+async function checkForAppUpdate() {
+  const btn = $('btnCheckUpdate');
+  const statusEl = $('appVersionStatus');
+  if (!btn || !statusEl) return;
+
+  btn.disabled = true;
+  statusEl.textContent = '檢查更新中…';
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 10_000);
+  let navigating = false;
+
+  try {
+    const res = await fetch(`index.html?check=${Date.now()}`, {
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error('bad response');
+    const html = await res.text();
+    const remote = parseVersionFromIndexHtml(html);
+    if (!remote.version) throw new Error('no version');
+
+    const current = readAppVersionFromRoot().version;
+    if (remote.version !== current) {
+      navigating = true;
+      const showLabel = remote.label || remote.version;
+      statusEl.textContent = `有新版（${showLabel}），正在更新…`;
+      const url = new URL(window.location.href);
+      url.searchParams.set('v', remote.version);
+      location.replace(url.toString());
+      return;
+    }
+
+    const { label } = readAppVersionFromRoot();
+    statusEl.textContent = `已是最新版（${label}）`;
+  } catch {
+    statusEl.textContent = '檢查更新失敗，請確認網路後再試';
+  } finally {
+    clearTimeout(timeoutId);
+    if (!navigating) btn.disabled = false;
+  }
+}
+
+function initAppVersionUi() {
+  const line = $('appVersionLine');
+  if (line) line.textContent = formatCurrentVersionLine();
+  const btn = $('btnCheckUpdate');
+  if (btn) btn.addEventListener('click', checkForAppUpdate);
+  syncVersionBarVisibility('quiz');
+}
+
 function showPanel(name) {
   document.querySelectorAll('.panel').forEach((p) => p.classList.remove('active'));
   const panel = $(`panel-${name}`);
@@ -162,6 +244,7 @@ function showPanel(name) {
   document.querySelectorAll('nav.bottom-nav button').forEach((b) => {
     b.classList.toggle('active', b.dataset.panel === name);
   });
+  syncVersionBarVisibility(name);
   if (name === 'records') renderRecords();
 }
 
@@ -1832,6 +1915,7 @@ function bindUi() {
 }
 
 function init() {
+  initAppVersionUi();
   loadSensitivity();
   loadCameraFacing();
   syncCameraFacingChips();

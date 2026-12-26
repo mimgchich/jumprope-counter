@@ -1,5 +1,10 @@
 <!DOCTYPE html>
-<html lang="zh-Hant">
+<html
+    lang="zh-Hant"
+    data-app-version="20261226-5"
+    data-app-version-label="更新按鍵版（12/26）"
+    data-app-updated="2026-12-26"
+  >
   <head>
     <meta charset="UTF-8" />
     <meta
@@ -7,7 +12,7 @@
       content="width=device-width, initial-scale=1, viewport-fit=cover"
     />
     <title>跳繩計算</title>
-    <link rel="stylesheet" href="style.css?v=20261226-4" />
+    <link rel="stylesheet" href="style.css?v=20261226-5" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link
       href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;600;700&display=swap"
@@ -21,6 +26,16 @@
       </button>
       <h1>跳繩計算</h1>
     </header>
+
+    <div class="app-version-bar" id="appVersionBar" aria-live="polite">
+      <p class="app-version-line" id="appVersionLine"></p>
+      <div class="app-version-row">
+        <button type="button" class="btn-check-update" id="btnCheckUpdate">
+          檢查更新
+        </button>
+        <p class="app-version-status" id="appVersionStatus" role="status"></p>
+      </div>
+    </div>
 
     <main>
       <section id="panel-quiz" class="panel active">
@@ -82,7 +97,6 @@
       </section>
 
       <section id="panel-exam" class="panel">
-        <p class="muted exam-version">攝影機錄影版（12/26）</p>
         <div class="card">
           <label class="exam-facing-label">測驗鏡頭</label>
           <div class="chip-row" id="examCameraFacingChips">
@@ -150,7 +164,6 @@
           <p class="muted">
             影片僅在本機分析，不會上傳。<strong>預設分析整支影片</strong>（與 Muse Space 一致）；可選分析起點，並可勾選「限制為所選測驗秒數」。手機錄影備援仍只算錄影開始後的前 N 秒測驗時間。
           </p>
-          <p class="muted">攝影機錄影版（12/26）</p>
           <label for="videoFile">選擇 mp4 / mov / webm</label>
           <input type="file" id="videoFile" accept="video/mp4,video/quicktime,video/webm,video/*" />
           <label for="videoStartSec">分析起點（秒，可略過＝0）</label>
@@ -252,6 +265,6 @@
       <button type="button" data-panel="help">使用說明</button>
     </nav>
 
-    <script type="module" src="app.js?v=20261226-4"></script>
+    <script type="module" src="app.js?v=20261226-5"></script>
   </body>
 </html>
