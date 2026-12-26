@@ -506,30 +506,60 @@ export function analyzeJumpSequence(frames, options = {}) {
 
   const RESCUE_NEIGHBOR_MAX_SEC = 0.42;
   const RESCUE_MIN_CANDIDATES = 4;
+  const RESCUE_LIFT_FACTOR = 0.75;
+
+  function sandwichedByOtherFootSuccess(i) {
+    const e = events[i];
+    const prev = events[i - 1];
+    const next = events[i + 1];
+    if (!prev || !next) return false;
+    const otherFoot = e.foot === 'left' ? 'right' : 'left';
+    if (prev.judgment !== JUDGE.SUCCESS || prev.foot !== otherFoot) return false;
+    if (next.judgment !== JUDGE.SUCCESS || next.foot !== otherFoot) return false;
+    if (e.time - prev.time > RESCUE_NEIGHBOR_MAX_SEC) return false;
+    if (next.time - e.time > RESCUE_NEIGHBOR_MAX_SEC) return false;
+    return true;
+  }
+
+  function meetsRescueLiftAndConf(e) {
+    return (
+      e.confidence >= minConf &&
+      e.liftHeight >= sens.liftThresholdPct * RESCUE_LIFT_FACTOR
+    );
+  }
+
+  function applyRhythmRescue(i) {
+    const e = events[i];
+    e.judgment = JUDGE.SUCCESS;
+    e.note = '交替節奏吻合';
+    e.wristAligned = true;
+    e.symbol = symbolFor(e);
+  }
+
+  let didRescue = false;
   const rescueIndices = [];
   for (let i = 0; i < events.length; i++) {
     const e = events[i];
     if (e.judgment !== JUDGE.STUCK) continue;
-    if (e.confidence < minConf) continue;
-    if (e.liftHeight < sens.liftThresholdPct * 0.75) continue;
-    const prev = events[i - 1];
-    const next = events[i + 1];
-    if (!prev || !next) continue;
-    const otherFoot = e.foot === 'left' ? 'right' : 'left';
-    if (prev.judgment !== JUDGE.SUCCESS || prev.foot !== otherFoot) continue;
-    if (next.judgment !== JUDGE.SUCCESS || next.foot !== otherFoot) continue;
-    if (e.time - prev.time > RESCUE_NEIGHBOR_MAX_SEC) continue;
-    if (next.time - e.time > RESCUE_NEIGHBOR_MAX_SEC) continue;
+    if (!meetsRescueLiftAndConf(e)) continue;
+    if (!sandwichedByOtherFootSuccess(i)) continue;
     rescueIndices.push(i);
   }
   if (rescueIndices.length >= RESCUE_MIN_CANDIDATES) {
-    for (const i of rescueIndices) {
-      const e = events[i];
-      e.judgment = JUDGE.SUCCESS;
-      e.note = '交替節奏吻合';
-      e.wristAligned = true;
-      e.symbol = symbolFor(e);
-    }
+    for (const i of rescueIndices) applyRhythmRescue(i);
+    didRescue = true;
+  }
+
+  for (let i = 0; i < events.length; i++) {
+    const e = events[i];
+    if (e.judgment !== JUDGE.UNKNOWN) continue;
+    if (!meetsRescueLiftAndConf(e)) continue;
+    if (!sandwichedByOtherFootSuccess(i)) continue;
+    applyRhythmRescue(i);
+    didRescue = true;
+  }
+
+  if (didRescue) {
     const recount = countScoreFromEvents(events);
     rightSuccessCount = recount.rightSuccessCount;
     leftReferenceCount = recount.leftReferenceCount;

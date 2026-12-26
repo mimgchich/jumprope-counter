@@ -254,6 +254,92 @@ function testSystematicRightPhaseRescue() {
   );
 }
 
+function testIsolatedUnknownRescue() {
+  const highLiftSens = { liftThresholdPct: 0.08 };
+  const frames = [];
+  const dt = 1 / 30;
+  const hz = 1.25;
+  let phase = 0;
+  for (let t = 0; t <= 6; t += dt) {
+    phase += Math.PI * 2 * hz * dt;
+    const rightLift = Math.max(0, Math.sin(phase)) * 0.08;
+    const leftLift = Math.max(0, Math.sin(phase + Math.PI)) * 0.08;
+    let wristAmp = 0.04;
+    const wristPhase = phase * 2;
+    if (t >= 2.2 && t < 2.65 && Math.sin(phase) > 0.3) {
+      wristAmp = 0.003;
+    }
+    frames.push(synthFrame(t, { leftLift, rightLift, wristPhase, wristAmp }));
+  }
+  const r = analyzeJumpSequence(frames, {
+    windowEndSec: 6,
+    sensitivity: highLiftSens,
+  });
+  const rescued = r.events.filter(
+    (e) =>
+      e.foot === 'right' &&
+      e.judgment === JUDGE.SUCCESS &&
+      e.note === '交替節奏吻合' &&
+      e.time >= 2.4 &&
+      e.time <= 2.8
+  );
+  assert(rescued.length === 1, `孤立 unknown 應救援 1 筆，得 ${rescued.length}`);
+  assert(
+    r.rightSuccessCount >= 7,
+    `救援後右腳計數應含該筆，得 ${r.rightSuccessCount}`
+  );
+  console.log('OK 孤立 unknown 相位救援');
+}
+
+function testIsolatedUnknownNoRescue() {
+  const highLiftSens = { liftThresholdPct: 0.08 };
+  const frames = [];
+  const dt = 1 / 30;
+  const hz = 1.25;
+  let phase = 0;
+  for (let t = 0; t <= 8; t += dt) {
+    phase += Math.PI * 2 * hz * dt;
+    let rightLift = Math.max(0, Math.sin(phase)) * 0.08;
+    let leftLift = Math.max(0, Math.sin(phase + Math.PI)) * 0.08;
+    let wristAmp = 0.04;
+    const wristPhase = phase * 2;
+    if (t >= 3.2 && t < 3.55 && Math.sin(phase) > 0.3) {
+      wristAmp = 0.003;
+    }
+    if (t >= 3.55 && t < 4.0) {
+      wristAmp = 0.001;
+      rightLift = 0;
+      leftLift = 0;
+    }
+    frames.push(synthFrame(t, { leftLift, rightLift, wristPhase, wristAmp }));
+  }
+  const r = analyzeJumpSequence(frames, {
+    windowEndSec: 8,
+    sensitivity: highLiftSens,
+  });
+  const unknowns = r.events.filter(
+    (e) =>
+      e.foot === 'right' &&
+      e.time >= 3.25 &&
+      e.time <= 3.45
+  );
+  assert(unknowns.length >= 1, '應產生右腳候選事件');
+  const u = unknowns.find((e) => e.judgment === JUDGE.UNKNOWN);
+  assert(u, '應至少一筆維持 unknown');
+  const idx = r.events.indexOf(u);
+  const prev = r.events[idx - 1];
+  const next = r.events[idx + 1];
+  assert(
+    next?.foot === u.foot || next.time - u.time > 0.42,
+    '測試應為後鄰同腳或間隔過長'
+  );
+  assert(
+    prev?.judgment === JUDGE.SUCCESS && prev.foot === 'left',
+    '前鄰仍為左腳成功以對照'
+  );
+  console.log('OK 未夾住 unknown 不救援');
+}
+
 function testIsolatedStuckNoRescue() {
   const frames = [];
   const dt = 1 / 30;
@@ -345,6 +431,8 @@ function run() {
   testRestartPrepNotCounted();
   testSteppingGray();
   testSystematicRightPhaseRescue();
+  testIsolatedUnknownRescue();
+  testIsolatedUnknownNoRescue();
   testIsolatedStuckNoRescue();
   testExamTimeWindowExcludesOutside();
   testFirstJumpCounts();
