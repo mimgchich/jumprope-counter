@@ -1025,6 +1025,55 @@ export function markerDomSlotForAnatomicalFoot(foot, mirrorPreviewX) {
 
 const REPLAY_MARKER_EMPTY = { kind: 'empty' };
 
+export const FOOT_MARKER_SYMBOL_SUCCESS = '✓';
+export const FOOT_MARKER_SYMBOL_STUCK = '✖';
+
+/**
+ * 腳邊標記顯示字串（符號與累積數字並排，例如「✓ 12」）。
+ */
+export function footMarkerDisplayText(marker) {
+  if (!marker || marker.kind === 'empty') return '';
+  const count = Number(marker.count) || 0;
+  if (marker.kind === 'success') {
+    return `${FOOT_MARKER_SYMBOL_SUCCESS} ${count}`;
+  }
+  if (marker.kind === 'stuck') {
+    return `${FOOT_MARKER_SYMBOL_STUCK} ${count}`;
+  }
+  return '';
+}
+
+/** 腳邊標記 DOM 內容（符號與數字分開 span，避免重疊）。 */
+export function footMarkerDomHtml(marker) {
+  if (!marker || marker.kind === 'empty') return '';
+  const count = Number(marker.count) || 0;
+  const sym =
+    marker.kind === 'success' ? FOOT_MARKER_SYMBOL_SUCCESS : FOOT_MARKER_SYMBOL_STUCK;
+  return (
+    `<span class="foot-marker-symbol" aria-hidden="true">${sym}</span>` +
+    `<span class="foot-marker-count">${count}</span>`
+  );
+}
+
+/** 將標記狀態套用到單一 .exam-foot-marker 元素（即時／回放／分析共用）。 */
+export function applyFootMarkerToElement(el, marker) {
+  if (!el) return;
+  if (!marker || marker.kind === 'empty') {
+    el.textContent = '';
+    el.innerHTML = '';
+    el.classList.remove('ok', 'fail');
+    return;
+  }
+  el.innerHTML = footMarkerDomHtml(marker);
+  if (marker.kind === 'success') {
+    el.classList.add('ok');
+    el.classList.remove('fail');
+  } else if (marker.kind === 'stuck') {
+    el.classList.add('fail');
+    el.classList.remove('ok');
+  }
+}
+
 /**
  * 依事件時間軸與影片 currentTime 計算回放覆蓋層狀態（可逆、可重算）。
  * 僅 time <= currentTimeSec 的事件計入；腳邊只反映 SUCCESS / STUCK。
@@ -1055,9 +1104,9 @@ export function computeReplayOverlayFromEvents(events, currentTimeSec) {
       }
     } else if (ev.judgment === JUDGE.STUCK) {
       if (ev.foot === 'right') {
-        markers.right = { kind: 'stuck' };
+        markers.right = { kind: 'stuck', count: rightSuccessCount };
       } else if (ev.foot === 'left') {
-        markers.left = { kind: 'stuck' };
+        markers.left = { kind: 'stuck', count: leftReferenceCount };
       }
     }
   }

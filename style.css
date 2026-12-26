@@ -511,18 +511,32 @@ input[type="range"] {
   position: absolute;
   left: 50%;
   top: 50%;
-  transform: translate(-50%, calc(-100% - 6px));
-  min-width: 2.35rem;
+  transform: translate(calc(-50% + var(--marker-shift-x, 0px)), calc(-100% - 6px));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.38em;
+  min-width: 2.75rem;
   padding: 5px 11px;
   text-align: center;
   font-size: clamp(1.25rem, 6.8vw, 1.95rem);
   font-weight: 800;
   color: #fff;
   line-height: 1.1;
+  white-space: nowrap;
   background: rgba(0, 0, 0, 0.58);
   border-radius: 10px;
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+.exam-foot-marker .foot-marker-symbol,
+.exam-foot-marker .foot-marker-count {
+  flex: 0 0 auto;
+}
+
+.exam-foot-marker .foot-marker-count {
+  font-variant-numeric: tabular-nums;
 }
 
 .exam-foot-markers.foot-markers-legacy-fixed .exam-foot-marker {

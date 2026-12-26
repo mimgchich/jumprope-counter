@@ -7,6 +7,10 @@ import {
   DEFAULT_SENSITIVITY,
   computeReplayOverlayFromEvents,
   markerDomSlotForAnatomicalFoot,
+  footMarkerDisplayText,
+  footMarkerDomHtml,
+  FOOT_MARKER_SYMBOL_SUCCESS,
+  FOOT_MARKER_SYMBOL_STUCK,
   recordingHasSavedTimeline,
   recordingHasSavedAnkleTrajectory,
   recordingHasSavedSubtitles,
@@ -503,6 +507,7 @@ function testReplayOverlayStuck() {
   const events = [{ time: 0.8, foot: 'left', judgment: JUDGE.STUCK }];
   const r = computeReplayOverlayFromEvents(events, 1);
   assert(r.markers.left.kind === 'stuck', '左腳卡繩應 stuck');
+  assert(r.markers.left.count === 0, '卡繩時左腳累積仍為 0');
   assert(r.markers.right.kind === 'empty', '右腳無事件應空白');
   console.log('OK 回放覆蓋層：卡繩 ✖');
 }
@@ -600,6 +605,33 @@ function testReplayOverlayUnsortedAndBoundary() {
   assert(exact.rightSuccessCount === 2, 'time 等於 currentTime 應計入');
   assert(before.rightSuccessCount === 1, '略早於 1.0 應只有一筆');
   console.log('OK 回放覆蓋層：未排序與邊界 time');
+}
+
+function testFootMarkerDisplaySideBySide() {
+  const success = footMarkerDisplayText({ kind: 'success', count: 12 });
+  assert(success.includes(FOOT_MARKER_SYMBOL_SUCCESS), '成功應含 ✓');
+  assert(success.includes('12'), '成功應含累積 12');
+  assert(success === `${FOOT_MARKER_SYMBOL_SUCCESS} 12`, '成功為符號與數字並排字串');
+
+  const stuckAfter = computeReplayOverlayFromEvents(
+    [
+      { time: 0.4, foot: 'right', judgment: JUDGE.SUCCESS },
+      { time: 0.9, foot: 'right', judgment: JUDGE.STUCK },
+    ],
+    1
+  );
+  const stuckText = footMarkerDisplayText(stuckAfter.markers.right);
+  assert(stuckText.includes(FOOT_MARKER_SYMBOL_STUCK), '卡繩應含 ✖');
+  assert(stuckText.includes('1'), '卡繩應保留累積 1');
+  assert(stuckText === `${FOOT_MARKER_SYMBOL_STUCK} 1`, '卡繩為符號與數字並排');
+
+  const html = footMarkerDomHtml({ kind: 'success', count: 3 });
+  assert(
+    html.includes('foot-marker-symbol') && html.includes('foot-marker-count'),
+    'DOM 結構應分開符號與數字 span'
+  );
+  assert(html.includes(FOOT_MARKER_SYMBOL_SUCCESS) && html.includes('>3<'), '結構含 ✓ 與 3');
+  console.log('OK 腳邊標記：符號與累積數字並排');
 }
 
 function testMarkerDomSlotFrontRear() {
@@ -812,6 +844,7 @@ function run() {
   testReplayOverlayFeetSeparate();
   testAnalyzeInProgressOverlayAtTime();
   testReplayOverlayUnsortedAndBoundary();
+  testFootMarkerDisplaySideBySide();
   testMarkerDomSlotFrontRear();
   testSubtitleBeforeRecordingStart();
   testPreCountdownSubtitleSequence();

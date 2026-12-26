@@ -22,7 +22,8 @@ import {
   buildAnkleTrajectoryFromFrames,
   anklePointAtTime,
   nearestAnklePointInFrames,
-} from './judge.js?v=20261227-2';
+  applyFootMarkerToElement,
+} from './judge.js?v=20261227-3';
 
 const STORAGE_SENS = 'jumprope-sensitivity-v1';
 const STORAGE_RECORDS = 'jumprope-records-v1';
@@ -846,10 +847,7 @@ function resetExamPreviewOverlays() {
   $('examFootMarkers')?.classList.add('hidden');
   setFootMarkersLayoutMode($('examFootMarkers'), false);
   for (const id of ['examFootMarkerScreenLeft', 'examFootMarkerScreenRight']) {
-    const el = $(id);
-    if (!el) continue;
-    el.textContent = '';
-    el.classList.remove('ok', 'fail');
+    applyFootMarkerToElement($(id), { kind: 'empty' });
   }
 }
 
@@ -885,8 +883,7 @@ function resetReplayOverlayDom(video) {
   const markersWrap = overlay.querySelector('[data-role="replay-foot-markers"]');
   setFootMarkersLayoutMode(markersWrap, false);
   for (const el of overlay.querySelectorAll('[data-role="marker-screen-left"], [data-role="marker-screen-right"]')) {
-    el.textContent = '';
-    el.classList.remove('ok', 'fail');
+    applyFootMarkerToElement(el, { kind: 'empty' });
   }
   const notice = overlay.querySelector('[data-role="no-timeline"]');
   if (notice) {
@@ -937,21 +934,7 @@ function applyReplayOverlayToDom(overlay, overlayState, cameraFacing, positionin
   for (const foot of ['left', 'right']) {
     const el = footMarkerElInContainer(markersWrap, foot, mirror);
     if (!el) continue;
-    const m = overlayState.markers[foot];
-    if (!m || m.kind === 'empty') {
-      el.textContent = '';
-      el.classList.remove('ok', 'fail');
-      continue;
-    }
-    if (m.kind === 'success') {
-      el.textContent = String(m.count);
-      el.classList.add('ok');
-      el.classList.remove('fail');
-    } else if (m.kind === 'stuck') {
-      el.textContent = '✖';
-      el.classList.add('fail');
-      el.classList.remove('ok');
-    }
+    applyFootMarkerToElement(el, overlayState.markers[foot]);
   }
   const video = overlay.closest('.video-wrap')?.querySelector('video');
   const metrics = video ? videoWrapContainMetrics(video) : null;
@@ -1091,16 +1074,12 @@ function updateExamPreviewOverlays(result) {
     const ev = events[i];
     const el = examFootMarkerElForAnatomicalFoot(ev.foot);
     if (!el) continue;
-    if (ev.judgment === JUDGE.SUCCESS) {
-      const scored = countScoreFromEvents(events.slice(0, i + 1));
-      const n = ev.foot === 'right' ? scored.rightSuccessCount : scored.leftReferenceCount;
-      el.textContent = String(n);
-      el.classList.add('ok');
-      el.classList.remove('fail');
-    } else if (ev.judgment === JUDGE.STUCK) {
-      el.textContent = '✖';
-      el.classList.add('fail');
-      el.classList.remove('ok');
+    if (ev.judgment === JUDGE.SUCCESS || ev.judgment === JUDGE.STUCK) {
+      const partialOverlay = computeReplayOverlayFromEvents(
+        events.slice(0, i + 1),
+        Number.POSITIVE_INFINITY
+      );
+      applyFootMarkerToElement(el, partialOverlay.markers[ev.foot]);
     }
   }
   examSession.lastOverlayEventIndex = events.length - 1;
@@ -1129,6 +1108,7 @@ function positionLiveExamFootMarkers(landmarks) {
     if (!p || vis(p) < 0.35) continue;
     positionFootMarkerEl(el, p.x, p.y, metrics.layout, metrics.cw, metrics.ch, mirror);
   }
+  clampFootMarkersInWrap(markersWrap);
 }
 
 function showExamPreviewOverlaysForCounting() {
@@ -1139,10 +1119,7 @@ function showExamPreviewOverlaysForCounting() {
   if (topRight) topRight.textContent = '右腳 0';
   if (topLeft) topLeft.textContent = '左腳 0';
   for (const id of ['examFootMarkerScreenLeft', 'examFootMarkerScreenRight']) {
-    const el = $(id);
-    if (!el) continue;
-    el.textContent = '';
-    el.classList.remove('ok', 'fail');
+    applyFootMarkerToElement($(id), { kind: 'empty' });
   }
 }
 
@@ -1321,11 +1298,74 @@ function setFootMarkersLayoutMode(markersWrap, legacyFixed) {
   for (const el of markersWrap.querySelectorAll('[data-role="marker-screen-left"], [data-role="marker-screen-right"]')) {
     el.style.left = '';
     el.style.top = '';
+    el.style.setProperty('--marker-shift-x', '0px');
+  }
+}
+
+function footMarkerElHasContent(el) {
+  return !!(el?.querySelector('.foot-marker-symbol') || el?.textContent?.trim());
+}
+
+function shiftFootMarkerElX(el, dxPx) {
+  if (!el || !dxPx) return;
+  const cur = parseFloat(el.style.getPropertyValue('--marker-shift-x')) || 0;
+  el.style.setProperty('--marker-shift-x', `${cur + dxPx}px`);
+}
+
+function clampFootMarkerElToContainer(el, wrapRect, padPx = 6) {
+  if (!el || !footMarkerElHasContent(el)) return;
+  const box = el.getBoundingClientRect();
+  let dx = 0;
+  if (box.left < wrapRect.left + padPx) {
+    dx += wrapRect.left + padPx - box.left;
+  }
+  if (box.right > wrapRect.right - padPx) {
+    dx -= box.right - (wrapRect.right - padPx);
+  }
+  shiftFootMarkerElX(el, dx);
+}
+
+function separateFootMarkerPair(elA, elB, minGapPx = 8) {
+  if (!footMarkerElHasContent(elA) || !footMarkerElHasContent(elB)) return;
+  const ra = elA.getBoundingClientRect();
+  const rb = elB.getBoundingClientRect();
+  const overlap = Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left);
+  if (overlap >= -minGapPx) return;
+  const half = (-overlap + minGapPx) / 2;
+  const ca = (ra.left + ra.right) / 2;
+  const cb = (rb.left + rb.right) / 2;
+  if (ca <= cb) {
+    shiftFootMarkerElX(elA, -half);
+    shiftFootMarkerElX(elB, half);
+  } else {
+    shiftFootMarkerElX(elA, half);
+    shiftFootMarkerElX(elB, -half);
+  }
+}
+
+function clampFootMarkersInWrap(markersWrap) {
+  if (!markersWrap || markersWrap.classList.contains('foot-markers-legacy-fixed')) return;
+  const leftEl = markersWrap.querySelector('[data-role="marker-screen-left"]');
+  const rightEl = markersWrap.querySelector('[data-role="marker-screen-right"]');
+  for (const el of [leftEl, rightEl]) {
+    el?.style.setProperty('--marker-shift-x', '0px');
+  }
+  const wrapRect = markersWrap.getBoundingClientRect();
+  const visible = [leftEl, rightEl].filter((el) => footMarkerElHasContent(el));
+  for (const el of visible) {
+    clampFootMarkerElToContainer(el, wrapRect);
+  }
+  if (visible.length === 2) {
+    separateFootMarkerPair(visible[0], visible[1]);
+    for (const el of visible) {
+      clampFootMarkerElToContainer(el, wrapRect);
+    }
   }
 }
 
 function positionFootMarkerEl(el, normX, normY, layout, containerW, containerH, mirrorX) {
   if (!el || !layout) return;
+  el.style.setProperty('--marker-shift-x', '0px');
   const { leftPct, topPct } = normLandmarkToContainPercent(
     normX,
     normY,
@@ -1399,6 +1439,7 @@ function applyFootMarkerPositions(
     if (!pt) continue;
     positionFootMarkerEl(el, pt.x, pt.y, layout, cw, ch, mirrorX);
   }
+  clampFootMarkersInWrap(markersWrap);
 }
 
 function syncExamCanvasSize(canvas) {
