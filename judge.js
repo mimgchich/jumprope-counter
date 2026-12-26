@@ -198,11 +198,13 @@ function buildWristRhythm(frames) {
       energy.push(0);
       continue;
     }
-    const cx = (lw.x + rw.x) / 2;
-    const cy = (lw.y + rw.y) / 2;
     if (!prev) energy.push(0);
-    else energy.push(Math.hypot(cx - prev.cx, cy - prev.cy));
-    prev = { cx, cy };
+    else {
+      const dL = Math.hypot(lw.x - prev.lx, lw.y - prev.ly);
+      const dR = Math.hypot(rw.x - prev.rx, rw.y - prev.ry);
+      energy.push(dL + dR);
+    }
+    prev = { lx: lw.x, ly: lw.y, rx: rw.x, ry: rw.y };
   }
   const sm = smoothSeriesByTime(energy, times, SMOOTH_HALF_WINDOW_SEC);
   const base = median(sm) * 0.5;
@@ -319,6 +321,7 @@ export function analyzeJumpSequence(frames, options = {}) {
   const events = [];
   let rhythmBrokenAt = null;
   let stuckPhase = null;
+  let stuckPhaseAt = null;
   let steppingMode = false;
   let lastWristTime = wrist.peaks[0]?.time ?? testStart;
   let hadSuccessfulRhythm = false;
@@ -334,6 +337,16 @@ export function analyzeJumpSequence(frames, options = {}) {
   for (const peak of mergedFootEvents) {
     if (peak.time < testStart || peak.time > windowEnd) continue;
 
+    if (
+      stuckPhase != null &&
+      stuckPhaseAt != null &&
+      peak.time - stuckPhaseAt > 1.2
+    ) {
+      stuckPhase = null;
+      stuckPhaseAt = null;
+      steppingMode = false;
+    }
+
     const frame = frames[peak.index];
     const conf = frameConfidence(frame);
     const wristMatch = nearestWristPeak(wrist.peaks, peak.time, tol);
@@ -346,6 +359,7 @@ export function analyzeJumpSequence(frames, options = {}) {
       steppingMode = false;
       rhythmBrokenAt = null;
       stuckPhase = null;
+      stuckPhaseAt = null;
       pendingRestartPrep = false;
     } else if (wristAligned) {
       lastWristTime = peak.time;
@@ -387,6 +401,7 @@ export function analyzeJumpSequence(frames, options = {}) {
     ) {
       judgment = JUDGE.STUCK;
       stuckPhase = 'left';
+      stuckPhaseAt = peak.time;
       note = '左腳卡繩';
     }
 
@@ -403,9 +418,11 @@ export function analyzeJumpSequence(frames, options = {}) {
         judgment = JUDGE.STUCK;
         if (peak.foot === 'left' && lastRightSuccessTime > peak.time - 0.5) {
           stuckPhase = 'left';
+          stuckPhaseAt = peak.time;
           note = '左腳卡繩';
         } else if (peak.foot === 'right') {
           stuckPhase = 'right';
+          stuckPhaseAt = peak.time;
           note = '右腳卡繩';
           steppingMode = true;
         } else {
@@ -485,6 +502,37 @@ export function analyzeJumpSequence(frames, options = {}) {
     }
 
     events.push(ev);
+  }
+
+  const RESCUE_NEIGHBOR_MAX_SEC = 0.42;
+  const RESCUE_MIN_CANDIDATES = 4;
+  const rescueIndices = [];
+  for (let i = 0; i < events.length; i++) {
+    const e = events[i];
+    if (e.judgment !== JUDGE.STUCK) continue;
+    if (e.confidence < minConf) continue;
+    if (e.liftHeight < sens.liftThresholdPct * 0.75) continue;
+    const prev = events[i - 1];
+    const next = events[i + 1];
+    if (!prev || !next) continue;
+    const otherFoot = e.foot === 'left' ? 'right' : 'left';
+    if (prev.judgment !== JUDGE.SUCCESS || prev.foot !== otherFoot) continue;
+    if (next.judgment !== JUDGE.SUCCESS || next.foot !== otherFoot) continue;
+    if (e.time - prev.time > RESCUE_NEIGHBOR_MAX_SEC) continue;
+    if (next.time - e.time > RESCUE_NEIGHBOR_MAX_SEC) continue;
+    rescueIndices.push(i);
+  }
+  if (rescueIndices.length >= RESCUE_MIN_CANDIDATES) {
+    for (const i of rescueIndices) {
+      const e = events[i];
+      e.judgment = JUDGE.SUCCESS;
+      e.note = '交替節奏吻合';
+      e.wristAligned = true;
+      e.symbol = symbolFor(e);
+    }
+    const recount = countScoreFromEvents(events);
+    rightSuccessCount = recount.rightSuccessCount;
+    leftReferenceCount = recount.leftReferenceCount;
   }
 
   return {

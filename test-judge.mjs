@@ -219,6 +219,67 @@ function testSliderScaleLift() {
   console.log('OK 抬腳門檻滑桿縮放');
 }
 
+function testSystematicRightPhaseRescue() {
+  const frames = [];
+  const dt = 1 / 30;
+  const hz = 1.25;
+  let phase = 0;
+  for (let t = 0; t <= 8; t += dt) {
+    phase += Math.PI * 2 * hz * dt;
+    const rightLift = Math.max(0, Math.sin(phase)) * 0.08;
+    let wristAmp = 0.04;
+    const wristPhase = phase * 2;
+    if (Math.sin(phase) > 0.65) {
+      wristAmp = 0.004;
+    }
+    const leftLift = Math.max(0, Math.sin(phase + Math.PI)) * 0.08;
+    frames.push(synthFrame(t, { leftLift, rightLift, wristPhase, wristAmp }));
+  }
+  const r = analyzeJumpSequence(frames, { windowEndSec: 8 });
+  const rescued = r.events.filter((e) => e.note === '交替節奏吻合');
+  assert(
+    rescued.length >= 4,
+    `系統性相位偏移應救援 >=4 筆，得 ${rescued.length}`
+  );
+  assert(
+    rescued.every((e) => e.foot === 'right' && e.judgment === JUDGE.SUCCESS),
+    '救援應為右腳成功'
+  );
+  assert(
+    r.rightSuccessCount >= 8,
+    `救援後右腳應充足，得 ${r.rightSuccessCount}`
+  );
+  console.log(
+    `OK 系統性右腳相位偏移救援（救援=${rescued.length} 右腳=${r.rightSuccessCount}）`
+  );
+}
+
+function testIsolatedStuckNoRescue() {
+  const frames = [];
+  const dt = 1 / 30;
+  const hz = 1.25;
+  let phase = 0;
+  for (let t = 0; t <= 8; t += dt) {
+    phase += Math.PI * 2 * hz * dt;
+    const rightLift = Math.max(0, Math.sin(phase)) * 0.08;
+    let wristAmp = 0.04;
+    const wristPhase = phase * 2;
+    if (t >= 2 && t < 2.95 && Math.sin(phase) > 0.65) {
+      wristAmp = 0.004;
+    }
+    const leftLift = Math.max(0, Math.sin(phase + Math.PI)) * 0.08;
+    frames.push(synthFrame(t, { leftLift, rightLift, wristPhase, wristAmp }));
+  }
+  const r = analyzeJumpSequence(frames, { windowEndSec: 8 });
+  const rescued = r.events.filter((e) => e.note === '交替節奏吻合');
+  const rightStuck = r.events.filter(
+    (e) => e.foot === 'right' && e.judgment === JUDGE.STUCK
+  );
+  assert(rescued.length === 0, `孤立卡繩不應救援，得救援 ${rescued.length} 筆`);
+  assert(rightStuck.length >= 1, '應保留至少一筆孤立右腳卡繩');
+  console.log('OK 孤立卡繩不救援');
+}
+
 function testFirstJumpCounts() {
   const frames = [];
   const dt = 1 / 30;
@@ -256,6 +317,8 @@ function run() {
   testRightStuckNotCounted();
   testRestartPrepNotCounted();
   testSteppingGray();
+  testSystematicRightPhaseRescue();
+  testIsolatedStuckNoRescue();
   testFirstJumpCounts();
   if (process.exitCode === 1) {
     console.error('部分測試失敗');
