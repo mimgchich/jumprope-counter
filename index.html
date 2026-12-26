@@ -1,8 +1,8 @@
 <!DOCTYPE html>
 <html
     lang="zh-Hant"
-    data-app-version="20261226-7"
-    data-app-version-label="相位救援版（12/26）"
+    data-app-version="20261226-8"
+    data-app-version-label="就定位倒數版（12/26）"
     data-app-updated="2026-12-26"
   >
   <head>
@@ -12,7 +12,7 @@
       content="width=device-width, initial-scale=1, viewport-fit=cover"
     />
     <title>跳繩計算</title>
-    <link rel="stylesheet" href="style.css?v=20261226-7" />
+    <link rel="stylesheet" href="style.css?v=20261226-8" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link
       href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;600;700&display=swap"
@@ -126,6 +126,9 @@
           <div class="video-wrap exam-preview-wrap" id="examPreviewWrap">
             <video id="examVideo" playsinline muted></video>
             <canvas id="examCanvas" aria-hidden="true"></canvas>
+            <div id="examPhaseOverlay" class="exam-phase-overlay hidden" aria-live="assertive">
+              <p id="examPhaseText" class="exam-phase-text"></p>
+            </div>
           </div>
           <div id="cameraStatus" class="status exam-near-preview"></div>
           <div id="modelStatus" class="status exam-near-preview">模型尚未載入</div>
@@ -143,12 +146,16 @@
             <div>左腳（參考）：<strong id="leftCountDisplay">0</strong></div>
             <div>最近判定：<strong id="lastJudgeDisplay">—</strong></div>
           </div>
+          <p id="examVoiceHint" class="status exam-voice-hint hidden" role="status"></p>
           <div id="examActions">
-            <button type="button" class="btn btn-primary" id="btnStartExam" disabled>
+            <button type="button" class="btn btn-primary hidden" id="btnStartExam" disabled>
               開始測驗
             </button>
+            <button type="button" class="btn btn-secondary hidden" id="btnManualStartCountdown">
+              手動開始倒數
+            </button>
             <button type="button" class="btn btn-secondary hidden" id="btnStopExam">
-              提早結束
+              取消測驗
             </button>
           </div>
         </div>
@@ -156,7 +163,7 @@
           <h2>測驗結果</h2>
           <p>右腳（計分）：<strong id="examResultRight">0</strong></p>
           <p>左腳（參考）：<strong id="examResultLeft">0</strong></p>
-          <p class="muted exam-recording-note">錄影自按下「開始測驗」起（含語音倒數），便於對照計數起點。</p>
+          <p class="muted exam-recording-note">錄影自倒數「開始」後起算（不含就定位與開場倒數），便於對照計數起點。</p>
           <div class="video-wrap exam-replay-wrap hidden" id="examRecordingSection">
             <video id="examReplayVideo" controls playsinline></video>
           </div>
@@ -278,7 +285,7 @@
           <h2>使用說明</h2>
           <ul>
             <li>選擇測驗時間與學生資料後，點「開啟攝影機測驗」；瀏覽器會請求相機權限（優先後鏡頭）。</li>
-            <li>姿勢模型於背景載入，載入完成後可按「開始」；會以中文語音倒數並播放嗶聲。</li>
+            <li>開啟鏡頭後請全身入鏡就定位；就緒後會語音播報測驗時間並倒數 5–1，「開始」後才計數與錄影。</li>
             <li>若相機無法使用，可用「手機錄影備援」或上傳既有影片，皆在本機分析。</li>
             <li>正式成績只看右腳成功；左腳與灰色／重啟預備跳等不計分。</li>
             <li>上傳影片預設分析整支；可勾選限制測驗秒數。手機錄影備援仍只算前 N 秒。</li>
@@ -295,6 +302,6 @@
       <button type="button" data-panel="help">使用說明</button>
     </nav>
 
-    <script type="module" src="app.js?v=20261226-7"></script>
+    <script type="module" src="app.js?v=20261226-8"></script>
   </body>
 </html>

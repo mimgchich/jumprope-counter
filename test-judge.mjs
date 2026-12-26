@@ -280,6 +280,33 @@ function testIsolatedStuckNoRescue() {
   console.log('OK 孤立卡繩不救援');
 }
 
+function testExamTimeWindowExcludesOutside() {
+  const frames = alternatingNormal(10, 1.2, 30);
+  const testStart = 2.5;
+  const windowSec = 3;
+  const windowEnd = testStart + windowSec;
+  const r = analyzeJumpSequence(frames, {
+    testStartTime: testStart,
+    windowEndSec: windowSec,
+  });
+  assert(
+    r.events.every((e) => e.time >= testStart && e.time <= windowEnd),
+    '事件應落在測驗時間窗內'
+  );
+  const rEarlyBuf = analyzeJumpSequence(
+    frames.filter((f) => f.t < testStart),
+    { testStartTime: testStart, windowEndSec: windowSec }
+  );
+  assert(rEarlyBuf.rightSuccessCount === 0, '僅含開始前影格時不應計次');
+  const rFull = analyzeJumpSequence(frames, { testStartTime: 0, windowEndSec: 10 });
+  assert(
+    r.rightSuccessCount <= rFull.rightSuccessCount,
+    '限縮時間窗計數不應超過全程'
+  );
+  assert(rFull.rightSuccessCount > r.rightSuccessCount, '全程應比短窗計數多');
+  console.log('OK 測驗時間窗（開始前／停後不計）');
+}
+
 function testFirstJumpCounts() {
   const frames = [];
   const dt = 1 / 30;
@@ -319,6 +346,7 @@ function run() {
   testSteppingGray();
   testSystematicRightPhaseRescue();
   testIsolatedStuckNoRescue();
+  testExamTimeWindowExcludesOutside();
   testFirstJumpCounts();
   if (process.exitCode === 1) {
     console.error('部分測試失敗');

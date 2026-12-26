@@ -5,7 +5,7 @@ import {
   parseSensitivityText,
   DEFAULT_SENSITIVITY,
   JUDGE,
-} from './judge.js?v=20261226-7';
+} from './judge.js?v=20261226-8';
 
 const STORAGE_SENS = 'jumprope-sensitivity-v1';
 const STORAGE_RECORDS = 'jumprope-records-v1';
@@ -43,8 +43,23 @@ const POSE_CONNECTIONS = [
 
 const EXAM_PREVIEW_DETECT_MS = 1000 / 15;
 
+const EXAM_PHASE = {
+  IDLE: 'idle',
+  POSITIONING: 'positioning',
+  PRE_COUNTDOWN: 'pre_countdown',
+  COUNTING: 'counting',
+};
+
+const POSITION_STABLE_MS = 1750;
+const POSITION_TIMEOUT_MS = 60_000;
+const FULL_BODY_FRAME_MARGIN = 0.05;
+const FULL_BODY_LANDMARKS = [0, 11, 12, 15, 16, 23, 24, 27, 28];
+
 let examPreviewRaf = null;
 let examCounting = false;
+let examPhase = EXAM_PHASE.IDLE;
+/** @type {null | { id: number, cancelled: boolean, timers: number[], stableSince: number | null, manualBypass: boolean, voiceWarned: boolean, endCountSpoken: Set<number> }} */
+let examSession = null;
 let examStartMedia = 0;
 let examOffscreenCanvas = null;
 let lastExamOverlayLandmarks = null;
@@ -327,33 +342,191 @@ function beep(freq = 880, duration = 0.12) {
   }
 }
 
-function speechCountdown(durationSec, onStart) {
-  const labels = {
-    30: ['三十秒跑步跳', '五', '四', '三', '二', '一', '開始'],
-    60: ['一分鐘跑步跳', '五', '四', '三', '二', '一', '開始'],
-    120: ['兩分鐘跑步跳', '五', '四', '三', '二', '一', '開始'],
-  };
-  const parts = labels[durationSec] || labels[30];
-  const synth = window.speechSynthesis;
-  let i = 0;
-  function next() {
-    if (i >= parts.length) {
-      beep(1200, 0.18);
-      onStart();
-      return;
-    }
-    const u = new SpeechSynthesisUtterance(parts[i]);
+function durationAnnounceText(durationSec) {
+  if (durationSec === 30) return '跑步跳三十秒';
+  if (durationSec === 60) return '跑步跳一分鐘';
+  if (durationSec === 120) return '跑步跳兩分鐘';
+  return `跑步跳${durationSec}秒`;
+}
+
+function showVoiceFallbackHint() {
+  const el = $('examVoiceHint');
+  if (!el) return;
+  el.textContent = '語音無法播放，畫面倒數仍會進行。';
+  el.classList.remove('hidden');
+}
+
+function hideVoiceFallbackHint() {
+  const el = $('examVoiceHint');
+  if (!el) return;
+  el.textContent = '';
+  el.classList.add('hidden');
+}
+
+function speakZhTw(text, { interrupt = false, session = examSession } = {}) {
+  try {
+    const synth = window.speechSynthesis;
+    if (!synth) throw new Error('no speech');
+    if (interrupt) synth.cancel();
+    const u = new SpeechSynthesisUtterance(text);
     u.lang = 'zh-TW';
     u.rate = 1.05;
-    u.onend = () => {
-      if (i === parts.length - 1) beep(600, 0.08);
-      i++;
-      setTimeout(next, i === 1 ? 200 : 450);
+    u.onerror = () => {
+      if (session && !session.voiceWarned) {
+        session.voiceWarned = true;
+        showVoiceFallbackHint();
+      }
     };
     synth.speak(u);
+  } catch {
+    if (session && !session?.voiceWarned) {
+      session.voiceWarned = true;
+      showVoiceFallbackHint();
+    }
   }
-  synth.cancel();
-  next();
+}
+
+function registerExamTimer(fn, ms) {
+  if (!examSession) return null;
+  const id = window.setTimeout(fn, ms);
+  examSession.timers.push(id);
+  return id;
+}
+
+function registerExamInterval(fn, ms) {
+  if (!examSession) return null;
+  const id = window.setInterval(fn, ms);
+  examSession.timers.push(id);
+  return id;
+}
+
+function clearExamSessionTimers() {
+  if (!examSession) return;
+  for (const id of examSession.timers) {
+    clearTimeout(id);
+    clearInterval(id);
+  }
+  examSession.timers = [];
+}
+
+function setExamPhaseOverlay(message, tone = 'default') {
+  const overlay = $('examPhaseOverlay');
+  const text = $('examPhaseText');
+  if (!overlay || !text) return;
+  if (!message) {
+    overlay.classList.add('hidden');
+    text.textContent = '';
+    overlay.classList.remove('phase-ok', 'phase-warn');
+    return;
+  }
+  text.textContent = message;
+  overlay.classList.remove('hidden', 'phase-ok', 'phase-warn');
+  if (tone === 'ok') overlay.classList.add('phase-ok');
+  if (tone === 'warn') overlay.classList.add('phase-warn');
+}
+
+function lmVisibility(p) {
+  return p?.visibility ?? p?.presence ?? 0;
+}
+
+function landmarkInFrame(p, margin = FULL_BODY_FRAME_MARGIN) {
+  if (!p) return false;
+  return (
+    p.x >= margin &&
+    p.x <= 1 - margin &&
+    p.y >= margin &&
+    p.y <= 1 - margin
+  );
+}
+
+function isFullBodyInFrame(landmarks) {
+  if (!landmarks?.length) return false;
+  const minConf = state.sensitivity.minConfidence;
+  for (const idx of FULL_BODY_LANDMARKS) {
+    const p = landmarks[idx];
+    if (!p || lmVisibility(p) < minConf) return false;
+    if (!landmarkInFrame(p)) return false;
+  }
+  return true;
+}
+
+function syncExamActionButtons() {
+  const stopBtn = $('btnStopExam');
+  const manualBtn = $('btnManualStartCountdown');
+  const startBtn = $('btnStartExam');
+  if (!stopBtn || !manualBtn || !startBtn) return;
+  startBtn.classList.add('hidden');
+  if (!state.examRunning || examPhase === EXAM_PHASE.IDLE) {
+    stopBtn.classList.add('hidden');
+    manualBtn.classList.add('hidden');
+    return;
+  }
+  stopBtn.classList.remove('hidden');
+  if (examPhase === EXAM_PHASE.COUNTING) {
+    stopBtn.textContent = '提早結束';
+  } else {
+    stopBtn.textContent = '取消測驗';
+  }
+  if (
+    examPhase === EXAM_PHASE.POSITIONING &&
+    examSession?.manualBypass === false &&
+    manualBtn.classList.contains('visible-timeout')
+  ) {
+    manualBtn.classList.remove('hidden');
+  } else if (examPhase !== EXAM_PHASE.POSITIONING) {
+    manualBtn.classList.add('hidden');
+    manualBtn.classList.remove('visible-timeout');
+  }
+}
+
+function newExamSession() {
+  examSession = {
+    id: Date.now(),
+    cancelled: false,
+    timers: [],
+    stableSince: null,
+    manualBypass: false,
+    voiceWarned: false,
+    endCountSpoken: new Set(),
+    countdownStarted: false,
+    finalizing: false,
+    positionTimeoutId: null,
+  };
+  return examSession;
+}
+
+function removeExamTimer(id) {
+  if (id == null) return;
+  clearTimeout(id);
+  clearInterval(id);
+  if (examSession) {
+    examSession.timers = examSession.timers.filter((t) => t !== id);
+  }
+}
+
+function resetExamFlowUi() {
+  examPhase = EXAM_PHASE.IDLE;
+  examCounting = false;
+  clearExamSessionTimers();
+  examSession = null;
+  if (examTimer) {
+    clearInterval(examTimer);
+    examTimer = null;
+  }
+  try {
+    window.speechSynthesis?.cancel();
+  } catch {
+  }
+  hideVoiceFallbackHint();
+  setExamPhaseOverlay('');
+  $('countdownDisplay').textContent = '—';
+  $('rightCountDisplay').textContent = '0';
+  $('leftCountDisplay').textContent = '0';
+  $('lastJudgeDisplay').textContent = '—';
+  const manualBtn = $('btnManualStartCountdown');
+  manualBtn?.classList.add('hidden');
+  manualBtn?.classList.remove('visible-timeout');
+  syncExamActionButtons();
 }
 
 const MODEL_FULL_URL =
@@ -470,7 +643,7 @@ async function loadPoseModel() {
     state.modelReady = true;
     statusEl.textContent = '姿勢模型（full）已就緒';
     statusEl.classList.add('ok');
-    if (state.stream) $('btnStartExam').disabled = false;
+    tryStartExamPositioning();
   } catch (e) {
     state.modelError = e;
     statusEl.textContent = `模型載入失敗：${e.message || e}。請檢查網路後點「重試載入模型」。`;
@@ -645,7 +818,11 @@ function startExamPreviewLoop() {
             '測驗中斷：'
           );
           camStatus.classList.add('error');
-          stopExam();
+          if (examPhase === EXAM_PHASE.COUNTING) {
+            endCountingPhase(false);
+          } else {
+            cancelExamSession(friendlyAnalyzeError(e).replace(/^分析失敗：/, '測驗中斷：'));
+          }
           examPreviewRaf = null;
           return;
         }
@@ -659,6 +836,9 @@ function startExamPreviewLoop() {
           landmarks = detectPoseOnVideoFrameForPreview(video);
         } else {
           landmarks = lastExamOverlayLandmarks;
+        }
+        if (examPhase === EXAM_PHASE.POSITIONING && landmarks) {
+          handlePositioningFrame(landmarks, now);
         }
       }
     }
@@ -1166,6 +1346,8 @@ function cameraErrorMessage(err) {
 async function openCamera() {
   showPanel('exam');
   $('examResultCard').classList.add('hidden');
+  resetExamFlowUi();
+  state.examRunning = false;
   examCounting = false;
   const video = $('examVideo');
   const camStatus = $('cameraStatus');
@@ -1179,18 +1361,18 @@ async function openCamera() {
     applyExamPreviewMirror();
     video.srcObject = state.stream;
     await video.play();
-    camStatus.textContent =
-      '攝影機已開啟。請確認預覽中全身入鏡，模型就緒後按開始。';
+    camStatus.textContent = state.modelReady
+      ? '攝影機已開啟。請全身入鏡站好，系統將自動就定位與倒數。'
+      : '攝影機已開啟。姿勢模型載入中，完成後將自動進入就定位。';
     camStatus.classList.add('ok');
-    $('btnStartExam').disabled = !state.modelReady;
     startExamPreviewLoop();
+    tryStartExamPositioning();
     requestAnimationFrame(() => {
       $('examPreviewWrap')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
   } catch (e) {
     camStatus.textContent = cameraErrorMessage(e);
     camStatus.classList.add('error');
-    $('btnStartExam').disabled = true;
   }
 }
 
@@ -1212,8 +1394,12 @@ function runAnalysisOnBuffer(buffer, opts = {}) {
   };
   if (analysisOpts.limitToTestWindow === false) {
     delete analysisOpts.windowEndSec;
+    delete analysisOpts.testStartTime;
   } else if (analysisOpts.windowEndSec == null) {
     analysisOpts.windowEndSec = state.durationSec;
+  }
+  if (analysisOpts.testStartTime == null && analysisOpts.limitToTestWindow !== false) {
+    analysisOpts.testStartTime = 0;
   }
   delete analysisOpts.limitToTestWindow;
   const result = analyzeJumpSequence(frames, analysisOpts);
@@ -1231,58 +1417,236 @@ function updateExamHud(result) {
 
 let examTimer = null;
 
-function stopExam() {
-  state.examRunning = false;
-  examCounting = false;
-  if (examTimer) clearInterval(examTimer);
-  examTimer = null;
-  $('btnStopExam').classList.add('hidden');
-  $('btnStartExam').classList.remove('hidden');
-  beep(440, 0.25);
+function tryStartExamPositioning() {
+  if (!state.stream || !state.modelReady) return;
+  const examPanel = $('panel-exam');
+  if (!examPanel?.classList.contains('active')) return;
+  if (state.examRunning) return;
+  beginPositioningPhase();
 }
 
-function startExam() {
+function handlePositioningFrame(landmarks, nowMs) {
+  if (!examSession || examSession.cancelled || examSession.manualBypass) return;
+  if (isFullBodyInFrame(landmarks)) {
+    if (examSession.stableSince == null) examSession.stableSince = nowMs;
+    const stableMs = nowMs - examSession.stableSince;
+    if (stableMs >= POSITION_STABLE_MS) {
+      setExamPhaseOverlay('已就定位', 'ok');
+      if (!examSession.countdownStarted) startPreCountdownSequence();
+      return;
+    }
+    setExamPhaseOverlay('就定位中…');
+  } else {
+    examSession.stableSince = null;
+    setExamPhaseOverlay('請站到全身入鏡');
+  }
+}
+
+function beginPositioningPhase() {
   if (!state.modelReady || !state.stream) return;
+  newExamSession();
+  examPhase = EXAM_PHASE.POSITIONING;
+  state.examRunning = true;
+  examCounting = false;
+  state.landmarkBuffer = [];
+  lastExamOverlayLandmarks = null;
   $('examResultCard').classList.add('hidden');
   releaseExamRecording();
   $('examRecordingNotice')?.classList.add('hidden');
   $('examRecordingSection')?.classList.add('hidden');
   $('btnDownloadExamRecording')?.classList.add('hidden');
-  state.landmarkBuffer = [];
-  state.examRunning = true;
-  examCounting = false;
-  lastExamOverlayLandmarks = null;
-  $('btnStartExam').classList.add('hidden');
-  $('btnStopExam').classList.remove('hidden');
-  const video = $('examVideo');
-  $('countdownDisplay').textContent = '準備';
+  hideVoiceFallbackHint();
+  $('countdownDisplay').textContent = '—';
   $('rightCountDisplay').textContent = '0';
   $('leftCountDisplay').textContent = '0';
   $('lastJudgeDisplay').textContent = '—';
+  const camStatus = $('cameraStatus');
+  camStatus.textContent =
+    '請在預覽中全身入鏡站好；偵測穩定後將自動語音倒數，「開始」後才計數與錄影。';
+  camStatus.classList.add('ok');
+  setExamPhaseOverlay('請站到全身入鏡');
+  syncExamActionButtons();
   if (!examPreviewRaf) startExamPreviewLoop();
-  startExamRecording();
-
-  speechCountdown(state.durationSec, () => {
-    beginVideoAnalysisTimestampRound();
-    examStartMedia = video.currentTime || 0;
-    examCounting = true;
-    const t0 = performance.now();
-    examTimer = setInterval(() => {
-      const elapsed = (performance.now() - t0) / 1000;
-      const remain = Math.max(0, state.durationSec - elapsed);
-      $('countdownDisplay').textContent = remain.toFixed(1);
-      if (remain <= 0) {
-        stopExam();
-        finalizeExamSession();
-      }
-    }, 100);
-  });
+  examSession.positionTimeoutId = registerExamTimer(() => {
+    if (examPhase !== EXAM_PHASE.POSITIONING || !examSession || examSession.cancelled) {
+      return;
+    }
+    const manualBtn = $('btnManualStartCountdown');
+    manualBtn?.classList.add('visible-timeout');
+    manualBtn?.classList.remove('hidden');
+    setExamPhaseOverlay('尚未偵測到全身入鏡，可改按「手動開始倒數」', 'warn');
+    camStatus.textContent =
+      '已等待 60 秒仍未就定位。請調整站位，或按「手動開始倒數」（風險自負）。';
+    syncExamActionButtons();
+  }, POSITION_TIMEOUT_MS);
 }
 
-async function finalizeExamSession() {
+function startPreCountdownSequence() {
+  if (!examSession || examSession.cancelled || examSession.countdownStarted) return;
+  if (examPhase !== EXAM_PHASE.POSITIONING) return;
+  examSession.countdownStarted = true;
+  removeExamTimer(examSession.positionTimeoutId);
+  examSession.positionTimeoutId = null;
+  examPhase = EXAM_PHASE.PRE_COUNTDOWN;
+  examSession.stableSince = null;
+  const manualBtn = $('btnManualStartCountdown');
+  manualBtn?.classList.add('hidden');
+  manualBtn?.classList.remove('visible-timeout');
+  syncExamActionButtons();
+  setExamPhaseOverlay('準備倒數');
+  const announce = durationAnnounceText(state.durationSec);
+  $('countdownDisplay').textContent = announce;
+  speakZhTw(announce, { interrupt: true, session: examSession });
+  const digits = ['五', '四', '三', '二', '一'];
+  let tick = 0;
+  registerExamInterval(() => {
+    if (!examSession || examSession.cancelled || examPhase !== EXAM_PHASE.PRE_COUNTDOWN) {
+      return;
+    }
+    tick += 1;
+    if (tick <= digits.length) {
+      const label = digits[tick - 1];
+      $('countdownDisplay').textContent = label;
+      setExamPhaseOverlay(label);
+      speakZhTw(label, { interrupt: true, session: examSession });
+      return;
+    }
+    if (tick === digits.length + 1) {
+      $('countdownDisplay').textContent = '開始';
+      setExamPhaseOverlay('開始', 'ok');
+      speakZhTw('開始', { interrupt: true, session: examSession });
+      beep(1200, 0.18);
+      beginCountingPhase();
+    }
+  }, 1000);
+}
+
+function beginCountingPhase() {
+  if (!examSession || examSession.cancelled) return;
+  clearExamSessionTimers();
+  examPhase = EXAM_PHASE.COUNTING;
+  examSession.endCountSpoken = new Set();
+  setExamPhaseOverlay('');
+  syncExamActionButtons();
+  const video = $('examVideo');
+  state.landmarkBuffer = [];
+  beginVideoAnalysisTimestampRound();
+  examStartMedia = video.currentTime || 0;
+  examCounting = true;
+  startExamRecording();
+  const t0 = performance.now();
+  if (examTimer) clearInterval(examTimer);
+  examTimer = setInterval(() => {
+    if (!examSession || examSession.cancelled || examPhase !== EXAM_PHASE.COUNTING) {
+      return;
+    }
+    const elapsed = (performance.now() - t0) / 1000;
+    const remain = Math.max(0, state.durationSec - elapsed);
+    if (remain > 5.05) {
+      $('countdownDisplay').textContent = remain.toFixed(1);
+    } else {
+      const sec = Math.min(5, Math.max(1, Math.ceil(remain - 0.001)));
+      $('countdownDisplay').textContent = String(sec);
+      setExamPhaseOverlay(String(sec));
+      if (!examSession.endCountSpoken.has(sec)) {
+        examSession.endCountSpoken.add(sec);
+        const label = String(sec);
+        speakZhTw(label, { interrupt: true, session: examSession });
+      }
+    }
+    if (remain <= 0) {
+      if (examSession.finalizing) return;
+      examSession.finalizing = true;
+      $('countdownDisplay').textContent = '停';
+      setExamPhaseOverlay('停', 'warn');
+      speakZhTw('停', { interrupt: true, session: examSession });
+      beep(440, 0.25);
+      endCountingPhase(true);
+    }
+  }, 100);
+}
+
+function endCountingPhase(fromTimer) {
+  if (!fromTimer) {
+    beep(440, 0.25);
+  }
+  state.examRunning = false;
+  examCounting = false;
+  examPhase = EXAM_PHASE.IDLE;
+  if (examTimer) {
+    clearInterval(examTimer);
+    examTimer = null;
+  }
+  clearExamSessionTimers();
+  if (examSession) examSession.cancelled = true;
+  syncExamActionButtons();
+  setExamPhaseOverlay('');
+  finalizeExamSession(fromTimer ? 'complete' : 'early');
+}
+
+async function cancelExamSession(reasonText) {
+  if (examSession) examSession.cancelled = true;
+  examPhase = EXAM_PHASE.IDLE;
+  state.examRunning = false;
+  examCounting = false;
+  if (examTimer) {
+    clearInterval(examTimer);
+    examTimer = null;
+  }
+  clearExamSessionTimers();
+  try {
+    window.speechSynthesis?.cancel();
+  } catch {
+  }
+  if (state.mediaRecorder?.state === 'recording') {
+    await stopExamRecording();
+  }
+  releaseExamRecording();
+  state.landmarkBuffer = [];
+  setExamPhaseOverlay('');
+  hideVoiceFallbackHint();
+  syncExamActionButtons();
+  const camStatus = $('cameraStatus');
+  camStatus.textContent =
+    reasonText || '測驗已取消：未計入成績、未保留錄影。調整站位後將自動重新就定位。';
+  camStatus.classList.add('ok');
+  $('countdownDisplay').textContent = '—';
+  examSession = null;
+  setTimeout(() => {
+    if (state.stream && state.modelReady && !state.examRunning) {
+      beginPositioningPhase();
+    }
+  }, 800);
+}
+
+function onExamStopClick() {
+  if (examPhase === EXAM_PHASE.COUNTING) {
+    endCountingPhase(false);
+    return;
+  }
+  if (
+    state.examRunning &&
+    (examPhase === EXAM_PHASE.POSITIONING || examPhase === EXAM_PHASE.PRE_COUNTDOWN)
+  ) {
+    cancelExamSession('測驗已取消：未計入成績、未保留錄影。');
+  }
+}
+
+function onManualStartCountdown() {
+  if (!examSession || examPhase !== EXAM_PHASE.POSITIONING) return;
+  examSession.manualBypass = true;
+  examSession.stableSince = null;
+  $('btnManualStartCountdown')?.classList.add('hidden');
+  const camStatus = $('cameraStatus');
+  camStatus.textContent = '已略過就定位偵測，即將開始倒數（請確認已全身入鏡）。';
+  camStatus.classList.add('ok');
+  startPreCountdownSequence();
+}
+
+async function finalizeExamSession(mode = 'complete') {
   const blob = await stopExamRecording();
   const filtered = state.landmarkBuffer.filter((f) => f.t <= state.durationSec);
-  const result = runAnalysisOnBuffer(filtered);
+  const result = runAnalysisOnBuffer(filtered, { testStartTime: 0, windowEndSec: state.durationSec });
   updateExamHud(result);
   $('examResultRight').textContent = result.rightSuccessCount;
   $('examResultLeft').textContent = result.leftReferenceCount;
@@ -1298,8 +1662,17 @@ async function finalizeExamSession() {
   }
   $('examResultCard').classList.remove('hidden');
   const camStatus = $('cameraStatus');
-  camStatus.textContent = '測驗已結束。預覽保留供確認站位；可查看下方結果與錄影回放。';
+  camStatus.textContent =
+    mode === 'early'
+      ? '測驗已提早結束。可查看下方結果與錄影；若要再測一次請稍候自動重新就定位。'
+      : '測驗已結束。預覽保留供確認站位；可查看下方結果與錄影回放。';
   camStatus.classList.add('ok');
+  examSession = null;
+  setTimeout(() => {
+    if (state.stream && state.modelReady && !state.examRunning) {
+      beginPositioningPhase();
+    }
+  }, 1500);
   requestAnimationFrame(() => {
     $('examResultCard')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   });
@@ -2112,11 +2485,9 @@ function bindUi() {
 
   $('btnOpenCamera').onclick = openCamera;
   $('btnGoVideo').onclick = () => showPanel('video');
-  $('btnStartExam').onclick = startExam;
-  $('btnStopExam').onclick = () => {
-    stopExam();
-    finalizeExamSession();
-  };
+  $('btnStartExam').onclick = () => beginPositioningPhase();
+  $('btnStopExam').onclick = () => onExamStopClick();
+  $('btnManualStartCountdown').onclick = () => onManualStartCountdown();
 
   function bindFacingChipRow(rowEl) {
     if (!rowEl) return;

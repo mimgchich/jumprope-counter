@@ -357,6 +357,44 @@ input[type="range"] {
   object-fit: none;
 }
 
+.exam-phase-overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 3;
+  padding: 14px 16px calc(14px + env(safe-area-inset-bottom, 0px));
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.82));
+  pointer-events: none;
+}
+
+.exam-phase-overlay.hidden {
+  display: none;
+}
+
+.exam-phase-text {
+  margin: 0;
+  font-size: clamp(1.15rem, 4.5vw, 1.45rem);
+  font-weight: 800;
+  text-align: center;
+  color: #fff;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
+  line-height: 1.35;
+}
+
+.exam-phase-overlay.phase-ok .exam-phase-text {
+  color: var(--accent2);
+}
+
+.exam-phase-overlay.phase-warn .exam-phase-text {
+  color: var(--warn);
+}
+
+.exam-voice-hint {
+  margin: 4px 0 0;
+  font-size: 0.85rem;
+}
+
 .exam-near-preview {
   margin: 4px 0 8px;
 }
