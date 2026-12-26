@@ -5,7 +5,7 @@ import {
   parseSensitivityText,
   DEFAULT_SENSITIVITY,
   JUDGE,
-} from './judge.js?v=20261226-12';
+} from './judge.js?v=20261226-14';
 
 const STORAGE_SENS = 'jumprope-sensitivity-v1';
 const STORAGE_RECORDS = 'jumprope-records-v1';
@@ -58,7 +58,7 @@ const FULL_BODY_LANDMARKS = [0, 11, 12, 15, 16, 23, 24, 27, 28];
 let examPreviewRaf = null;
 let examCounting = false;
 let examPhase = EXAM_PHASE.IDLE;
-/** @type {null | { id: number, cancelled: boolean, timers: number[], stableSince: number | null, manualBypass: boolean, voiceWarned: boolean, endCountSpoken: Set<number>, inLastFive: boolean, pendingLiveCount: number | null, liveCountSpeaking: boolean, lastHudRightCount: number, lastAnnouncedLiveMilestone: number }} */
+/** @type {null | { id: number, cancelled: boolean, timers: number[], stableSince: number | null, manualBypass: boolean, voiceWarned: boolean, endCountSpoken: Set<number>, inLastFive: boolean, pendingLiveCount: number | null, liveCountSpeaking: boolean, lastHudRightCount: number, lastAnnouncedLiveMilestone: number, lastOverlayEventIndex: number }} */
 let examSession = null;
 let examStartMedia = 0;
 let examOffscreenCanvas = null;
@@ -380,6 +380,13 @@ const PRE_COUNTDOWN_DIGITS = ['5', '4', '3', '2', '1'];
 const PRE_COUNTDOWN_SPEAK = ['五', '四', '三', '二', '一'];
 const END_COUNTDOWN_SPEAK = { 5: '五', 4: '四', 3: '三', 2: '二', 1: '一' };
 
+/** 倒數與每五下報數共用語音參數（須完全一致） */
+const ZH_TW_SPEECH = {
+  lang: 'zh-TW',
+  rate: 1.05,
+  pitch: 1,
+};
+
 let speechVoicesCache = [];
 let speechVoicesListenerReady = false;
 
@@ -449,7 +456,10 @@ function hideVoiceFallbackHint() {
   el.classList.add('hidden');
 }
 
-function speakZhTw(text, { interrupt = false, session = examSession, onend, rate = 1.05 } = {}) {
+function speakZhTw(
+  text,
+  { interrupt = false, session = examSession, onend, rate = ZH_TW_SPEECH.rate } = {}
+) {
   let backupId = null;
   let ended = false;
   const finish = () => {
@@ -468,10 +478,11 @@ function speakZhTw(text, { interrupt = false, session = examSession, onend, rate
     if (interrupt) synth.cancel();
     synth.resume();
     const u = new SpeechSynthesisUtterance(text);
-    u.lang = 'zh-TW';
+    u.lang = ZH_TW_SPEECH.lang;
     const voice = pickZhTwVoice();
     if (voice) u.voice = voice;
     u.rate = rate;
+    u.pitch = ZH_TW_SPEECH.pitch;
     u.onend = finish;
     u.onerror = () => {
       if (session && !session.voiceWarned) {
@@ -521,7 +532,6 @@ function drainLiveCountSpeech() {
   );
   speakZhTw(numberToZh(n), {
     interrupt: true,
-    rate: 1.5,
     session: examSession,
     onend: () => {
       if (!examSession) return;
@@ -673,6 +683,7 @@ function newExamSession() {
     liveCountSpeaking: false,
     finalizing: false,
     positionTimeoutId: null,
+    lastOverlayEventIndex: -1,
   };
   return examSession;
 }
@@ -705,10 +716,92 @@ function resetExamFlowUi() {
   $('rightCountDisplay').textContent = '0';
   $('leftCountDisplay').textContent = '0';
   $('lastJudgeDisplay').textContent = '—';
+  resetExamPreviewOverlays();
   const manualBtn = $('btnManualStartCountdown');
   manualBtn?.classList.add('hidden');
   manualBtn?.classList.remove('visible-timeout');
   syncExamActionButtons();
+}
+
+function resetExamPreviewOverlays() {
+  const top = $('examLiveTopCounts');
+  top?.classList.add('hidden');
+  const topRight = $('examTopRightCount');
+  const topLeft = $('examTopLeftCount');
+  if (topRight) topRight.textContent = '右腳 0';
+  if (topLeft) topLeft.textContent = '左腳 0';
+  $('examFootMarkers')?.classList.add('hidden');
+  for (const id of ['examFootMarkerScreenLeft', 'examFootMarkerScreenRight']) {
+    const el = $(id);
+    if (!el) continue;
+    el.textContent = '';
+    el.classList.remove('ok', 'fail');
+  }
+}
+
+function examFootMarkerElForAnatomicalFoot(foot) {
+  const leftEl = $('examFootMarkerScreenLeft');
+  const rightEl = $('examFootMarkerScreenRight');
+  if (!leftEl || !rightEl) return null;
+  const mirror = examPreviewMirrorX();
+  if (foot === 'left') {
+    return mirror ? rightEl : leftEl;
+  }
+  return mirror ? leftEl : rightEl;
+}
+
+function updateExamPreviewOverlays(result) {
+  if (examPhase !== EXAM_PHASE.COUNTING) return;
+
+  const top = $('examLiveTopCounts');
+  const topRight = $('examTopRightCount');
+  const topLeft = $('examTopLeftCount');
+  if (top && topRight && topLeft) {
+    top.classList.remove('hidden');
+    topRight.textContent = `右腳 ${result.rightSuccessCount}`;
+    topLeft.textContent = `左腳 ${result.leftReferenceCount}`;
+  }
+
+  const markersWrap = $('examFootMarkers');
+  if (markersWrap) markersWrap.classList.remove('hidden');
+
+  if (!examSession) return;
+  const events = result.events;
+  const startIdx = examSession.lastOverlayEventIndex + 1;
+  if (startIdx >= events.length) return;
+
+  for (let i = startIdx; i < events.length; i++) {
+    const ev = events[i];
+    const el = examFootMarkerElForAnatomicalFoot(ev.foot);
+    if (!el) continue;
+    if (ev.judgment === JUDGE.SUCCESS) {
+      const scored = countScoreFromEvents(events.slice(0, i + 1));
+      const n = ev.foot === 'right' ? scored.rightSuccessCount : scored.leftReferenceCount;
+      el.textContent = String(n);
+      el.classList.add('ok');
+      el.classList.remove('fail');
+    } else if (ev.judgment === JUDGE.STUCK) {
+      el.textContent = '✖';
+      el.classList.add('fail');
+      el.classList.remove('ok');
+    }
+  }
+  examSession.lastOverlayEventIndex = events.length - 1;
+}
+
+function showExamPreviewOverlaysForCounting() {
+  $('examLiveTopCounts')?.classList.remove('hidden');
+  $('examFootMarkers')?.classList.remove('hidden');
+  const topRight = $('examTopRightCount');
+  const topLeft = $('examTopLeftCount');
+  if (topRight) topRight.textContent = '右腳 0';
+  if (topLeft) topLeft.textContent = '左腳 0';
+  for (const id of ['examFootMarkerScreenLeft', 'examFootMarkerScreenRight']) {
+    const el = $(id);
+    if (!el) continue;
+    el.textContent = '';
+    el.classList.remove('ok', 'fail');
+  }
 }
 
 const MODEL_FULL_URL =
@@ -1661,6 +1754,7 @@ function updateExamHud(result) {
   $('leftCountDisplay').textContent = String(result.leftReferenceCount);
   const last = result.events[result.events.length - 1];
   $('lastJudgeDisplay').textContent = formatJudge(last);
+  updateExamPreviewOverlays(result);
 }
 
 let examTimer = null;
@@ -1708,6 +1802,7 @@ function beginPositioningPhase() {
   $('rightCountDisplay').textContent = '0';
   $('leftCountDisplay').textContent = '0';
   $('lastJudgeDisplay').textContent = '—';
+  resetExamPreviewOverlays();
   const camStatus = $('cameraStatus');
   camStatus.textContent =
     '請在預覽中全身入鏡站好；偵測穩定後將自動語音倒數，「開始」後才計數與錄影。';
@@ -1773,7 +1868,9 @@ function beginCountingPhase() {
   examSession.inLastFive = false;
   examSession.lastHudRightCount = 0;
   examSession.lastAnnouncedLiveMilestone = 0;
+  examSession.lastOverlayEventIndex = -1;
   clearLiveCountSpeech();
+  showExamPreviewOverlaysForCounting();
   setExamPhaseOverlay('');
   $('countdownDisplay')?.closest('.exam-hud')?.classList.remove('countdown-text-long');
   syncExamActionButtons();

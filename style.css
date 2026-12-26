@@ -363,6 +363,84 @@ input[type="range"] {
   object-fit: none;
 }
 
+.exam-live-top-counts {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 0.25em;
+  max-width: 100%;
+  padding: 8px 10px 14px;
+  padding-top: calc(8px + env(safe-area-inset-top, 0px));
+  background: linear-gradient(rgba(0, 0, 0, 0.78), transparent);
+  pointer-events: none;
+  font-size: clamp(0.9rem, 4.1vw, 1.12rem);
+  font-weight: 800;
+  color: #fff;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
+  line-height: 1.25;
+}
+
+.exam-live-top-counts.hidden {
+  display: none;
+}
+
+.exam-live-top-sep {
+  opacity: 0.75;
+  flex-shrink: 0;
+}
+
+#examTopRightCount,
+#examTopLeftCount {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 46%;
+}
+
+.exam-foot-markers {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 4;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 0 12px 12px;
+  padding-bottom: calc(52px + env(safe-area-inset-bottom, 0px));
+  pointer-events: none;
+}
+
+.exam-foot-markers.hidden {
+  display: none;
+}
+
+.exam-foot-marker {
+  flex: 0 1 auto;
+  min-width: 2.25rem;
+  text-align: center;
+  font-size: clamp(1.2rem, 6.5vw, 1.85rem);
+  font-weight: 800;
+  color: #fff;
+  text-shadow: 0 1px 5px rgba(0, 0, 0, 0.92);
+  line-height: 1.1;
+}
+
+.exam-foot-marker.ok {
+  color: var(--accent2);
+}
+
+.exam-foot-marker.fail {
+  color: var(--danger);
+}
+
 .exam-phase-overlay {
   position: absolute;
   left: 0;
