@@ -487,6 +487,39 @@ function testReplayOverlayFeetSeparate() {
   console.log('OK 回放覆蓋層：左右腳分開');
 }
 
+function testAnalyzeInProgressOverlayAtTime() {
+  const partialTimeline = [
+    { time: 0.4, foot: 'right', judgment: JUDGE.SUCCESS },
+    { time: 0.9, foot: 'left', judgment: JUDGE.SUCCESS },
+    { time: 1.4, foot: 'right', judgment: JUDGE.SUCCESS },
+  ];
+  const duringAnalysis = computeReplayOverlayFromEvents(partialTimeline, 1.05);
+  assert(
+    duringAnalysis.rightSuccessCount === 1,
+    `分析中 1.05 秒右腳應 1，得 ${duringAnalysis.rightSuccessCount}`
+  );
+  assert(
+    duringAnalysis.leftReferenceCount === 1,
+    `分析中 1.05 秒左腳應 1，得 ${duringAnalysis.leftReferenceCount}`
+  );
+  assert(
+    duringAnalysis.markers.right.kind === 'success' &&
+      duringAnalysis.markers.right.count === 1,
+    '右腳邊應顯示目前累積 1'
+  );
+  assert(
+    duringAnalysis.markers.left.kind === 'success' &&
+      duringAnalysis.markers.left.count === 1,
+    '左腳邊應顯示目前累積 1'
+  );
+  const beforeRightThird = computeReplayOverlayFromEvents(partialTimeline, 1.2);
+  assert(
+    beforeRightThird.rightSuccessCount === 1,
+    '尚未取樣到第三跳前右腳仍為 1'
+  );
+  console.log('OK 分析中時間點：覆蓋層累積與回放邏輯一致');
+}
+
 function testReplayOverlayUnsortedAndBoundary() {
   const events = [
     { time: 1.0, foot: 'right', judgment: JUDGE.SUCCESS },
@@ -561,6 +594,7 @@ function run() {
   testReplayOverlaySeekBackward();
   testReplayOverlayUnknownGrayNoCover();
   testReplayOverlayFeetSeparate();
+  testAnalyzeInProgressOverlayAtTime();
   testReplayOverlayUnsortedAndBoundary();
   testMarkerDomSlotFrontRear();
   testFirstJumpCounts();

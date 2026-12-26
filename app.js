@@ -9,7 +9,7 @@ import {
   recordingHasSavedTimeline,
   computeReplayOverlayFromEvents,
   markerDomSlotForAnatomicalFoot,
-} from './judge.js?v=20261226-16';
+} from './judge.js?v=20261226-17';
 
 const STORAGE_SENS = 'jumprope-sensitivity-v1';
 const STORAGE_RECORDS = 'jumprope-records-v1';
@@ -184,6 +184,7 @@ const state = {
   events: [],
   lastResult: null,
   videoFile: null,
+  analyzeVideoObjectUrl: null,
   rotation: 'auto',
   detectedRotation: 0,
   autoRotationLocked: false,
@@ -1889,11 +1890,7 @@ function formatJudge(ev) {
   return `${foot} ${ev.symbol || ''} ${ev.note || ev.judgment}`;
 }
 
-function runAnalysisOnBuffer(buffer, opts = {}) {
-  const frames = buffer.map((b) => ({
-    t: b.t,
-    landmarks: b.landmarks,
-  }));
+function videoAnalysisOptsFromState(opts = {}) {
   const analysisOpts = {
     sensitivity: state.sensitivity,
     allowFirstJumpWithoutWrist: true,
@@ -1909,10 +1906,121 @@ function runAnalysisOnBuffer(buffer, opts = {}) {
     analysisOpts.testStartTime = 0;
   }
   delete analysisOpts.limitToTestWindow;
-  const result = analyzeJumpSequence(frames, analysisOpts);
+  return analysisOpts;
+}
+
+function analyzeBufferWithoutState(buffer, opts = {}) {
+  const frames = buffer.map((b) => ({
+    t: b.t,
+    landmarks: b.landmarks,
+  }));
+  return analyzeJumpSequence(frames, videoAnalysisOptsFromState(opts));
+}
+
+function runAnalysisOnBuffer(buffer, opts = {}) {
+  const result = analyzeBufferWithoutState(buffer, opts);
   state.events = result.events;
   state.lastResult = result;
   return result;
+}
+
+const ANALYZE_OVERLAY_RECOMPUTE_EVERY_SAMPLES = 15;
+const ANALYZE_OVERLAY_RECOMPUTE_EVERY_MEDIA_SEC = 0.5;
+const ANALYZE_PLAYBACK_CAMERA_FACING = 'environment';
+
+function createAnalyzeIncrementalOverlayUpdater(video, { startAt, limitToTestWindow }) {
+  let cachedTimeline = [];
+  let lastRecomputeAtSample = 0;
+  let lastRecomputeMediaT = -Infinity;
+
+  const overlay = () => replayOverlayRootForVideo(video);
+
+  const showZero = (relTimeSec) => {
+    const root = overlay();
+    if (!root) return;
+    root.querySelector('[data-role="replay-top"]')?.classList.remove('hidden');
+    root.querySelector('[data-role="replay-foot-markers"]')?.classList.remove('hidden');
+    const stateUi = computeReplayOverlayFromEvents(cachedTimeline, relTimeSec);
+    applyReplayOverlayToDom(root, stateUi, ANALYZE_PLAYBACK_CAMERA_FACING);
+  };
+
+  const recomputeTimeline = (buffer) => {
+    if (!buffer?.length) {
+      cachedTimeline = [];
+      return;
+    }
+    const partial = analyzeBufferWithoutState(buffer, { limitToTestWindow });
+    cachedTimeline = slimTimelineEvents(partial.events);
+  };
+
+  return {
+    reset() {
+      cachedTimeline = [];
+      lastRecomputeAtSample = 0;
+      lastRecomputeMediaT = -Infinity;
+      const root = overlay();
+      if (root) {
+        const notice = root.querySelector('[data-role="no-timeline"]');
+        notice?.classList.add('hidden');
+        notice && (notice.textContent = '');
+      }
+      showZero(0);
+    },
+    tick(buffer, mediaTime, sampleCount) {
+      const rel = Math.max(0, mediaTime - startAt);
+      const shouldRecompute =
+        !buffer?.length ||
+        sampleCount - lastRecomputeAtSample >= ANALYZE_OVERLAY_RECOMPUTE_EVERY_SAMPLES ||
+        mediaTime - lastRecomputeMediaT >= ANALYZE_OVERLAY_RECOMPUTE_EVERY_MEDIA_SEC;
+      if (shouldRecompute) {
+        lastRecomputeAtSample = sampleCount;
+        lastRecomputeMediaT = mediaTime;
+        recomputeTimeline(buffer);
+      }
+      showZero(rel);
+    },
+    applyFinal(events) {
+      cachedTimeline = slimTimelineEvents(events);
+      const lastT =
+        cachedTimeline.length > 0
+          ? cachedTimeline[cachedTimeline.length - 1].time
+          : 0;
+      showZero(lastT + 0.001);
+    },
+  };
+}
+
+function prepareAnalyzeVideoForNewRun(video) {
+  detachReplayTimelineSync(video);
+  video.controls = false;
+  video.removeAttribute('controls');
+}
+
+function finishAnalyzeVideoWithReplaySync(video, events) {
+  const timeline = slimTimelineEvents(events);
+  const lastT = timeline.length ? timeline[timeline.length - 1].time : 0;
+  const overlay = replayOverlayRootForVideo(video);
+  if (overlay) {
+    applyReplayOverlayToDom(
+      overlay,
+      computeReplayOverlayFromEvents(timeline, lastT + 0.001),
+      ANALYZE_PLAYBACK_CAMERA_FACING
+    );
+  }
+  video.controls = true;
+  video.setAttribute('controls', '');
+  attachReplayTimelineSync(video, {
+    timeline,
+    cameraFacing: ANALYZE_PLAYBACK_CAMERA_FACING,
+    hasTimeline: true,
+  });
+}
+
+function revokeAnalyzeVideoObjectUrl() {
+  if (state.analyzeVideoObjectUrl) {
+    URL.revokeObjectURL(state.analyzeVideoObjectUrl);
+    state.analyzeVideoObjectUrl = null;
+  }
 }
 
 function updateExamHud(result) {
@@ -2708,7 +2816,15 @@ async function drawDetectFrame(landmarker, video, canvas, ctx, rotation, mediaTi
   return null;
 }
 
-async function sampleVideoSeekFallback(video, landmarker, startAt, endAt, rotation, onProgress) {
+async function sampleVideoSeekFallback(
+  video,
+  landmarker,
+  startAt,
+  endAt,
+  rotation,
+  onProgress,
+  sampleHooks = null
+) {
   const step = 1 / 30;
   const buffer = [];
   let frameIdx = 0;
@@ -2727,12 +2843,21 @@ async function sampleVideoSeekFallback(video, landmarker, startAt, endAt, rotati
     );
     if (row) buffer.push({ t: t - startAt, landmarks: row.landmarks });
     frameIdx++;
+    sampleHooks?.afterFrame?.({ buffer, mediaTime: t, sampleCount: frameIdx });
     onProgress(frameIdx, total, buffer.length, 'seek 1/30 秒備援');
   }
   return { buffer, method: 'seek-30fps', sampleCount: frameIdx };
 }
 
-async function sampleVideoByPlayback(video, landmarker, startAt, endAt, rotation, onProgress) {
+async function sampleVideoByPlayback(
+  video,
+  landmarker,
+  startAt,
+  endAt,
+  rotation,
+  onProgress,
+  sampleHooks = null
+) {
   const canvas = $('analyzeCanvas');
   const ctx = canvas.getContext('2d');
   const buffer = [];
@@ -2803,6 +2928,7 @@ async function sampleVideoByPlayback(video, landmarker, startAt, endAt, rotation
         mediaTime
       );
       if (row) buffer.push({ t: mediaTime - startAt, landmarks: row.landmarks });
+      sampleHooks?.afterFrame?.({ buffer, mediaTime, sampleCount });
       const elapsed = mediaTime - startAt;
       const estTotal = Math.max(1, endAt - startAt);
       onProgress(
@@ -2855,6 +2981,7 @@ async function analyzeVideoFile({ captureBackup = false } = {}) {
   if (!state.videoFile) return;
   showPanel('video');
   $('videoPreviewWrap').classList.remove('hidden');
+  prepareAnalyzeVideoForNewRun(video);
   $('btnAnalyzeVideo').disabled = true;
   prog.style.width = '0%';
   status.textContent = '準備姿勢模型…';
@@ -2865,7 +2992,9 @@ async function analyzeVideoFile({ captureBackup = false } = {}) {
       status.textContent = '模型未就緒，無法分析';
       return;
     }
+    revokeAnalyzeVideoObjectUrl();
     objectUrl = URL.createObjectURL(state.videoFile);
+    state.analyzeVideoObjectUrl = objectUrl;
     video.src = objectUrl;
     status.textContent = '載入影片預覽…';
     await prepareAnalyzeVideoPreview(video, status);
@@ -2916,6 +3045,17 @@ async function analyzeVideoFile({ captureBackup = false } = {}) {
       status.textContent = `階段：${methodLabel} · 取樣約 ${n}/${total} 格 · 成功格 ${success} · ${pct}%`;
     };
 
+    const overlayUpdater = createAnalyzeIncrementalOverlayUpdater(video, {
+      startAt,
+      limitToTestWindow: limitWindow,
+    });
+    overlayUpdater.reset();
+    const sampleHooks = {
+      afterFrame: ({ buffer, mediaTime, sampleCount }) => {
+        overlayUpdater.tick(buffer, mediaTime, sampleCount);
+      },
+    };
+
     async function sampleVideoSegment() {
       try {
         return await sampleVideoByPlayback(
@@ -2924,7 +3064,8 @@ async function analyzeVideoFile({ captureBackup = false } = {}) {
           startAt,
           endAt,
           rotation,
-          onProgress
+          onProgress,
+          sampleHooks
         );
       } catch (playErr) {
         if (isTimestampMismatchError(playErr)) throw playErr;
@@ -2940,7 +3081,8 @@ async function analyzeVideoFile({ captureBackup = false } = {}) {
           startAt,
           endAt,
           rotation,
-          onProgress
+          onProgress,
+          sampleHooks
         );
       }
     }
@@ -3000,11 +3142,19 @@ async function analyzeVideoFile({ captureBackup = false } = {}) {
     $('resultCard').classList.remove('hidden');
     renderAnalyzeMeta(state.lastAnalyzeMeta);
     status.textContent = `分析完成：${buffer.length} 格有姿勢 · 右腳 ${result.rightSuccessCount} 次 · ${rangeLabel}`;
+    overlayUpdater.applyFinal(result.events);
+    try {
+      await seekVideo(video, startAt);
+    } catch {
+      /* 回放起點 seek 失敗仍允許從目前位置播放 */
+    }
+    finishAnalyzeVideoWithReplaySync(video, result.events);
   } catch (e) {
     status.textContent = friendlyAnalyzeError(e);
+    prepareAnalyzeVideoForNewRun(video);
+    resetReplayOverlayDom(video);
   } finally {
     $('btnAnalyzeVideo').disabled = false;
-    if (objectUrl) URL.revokeObjectURL(objectUrl);
   }
 }
 
@@ -3073,6 +3223,7 @@ function bindUi() {
   $('videoFile').addEventListener('change', (e) => {
     state.videoFile = e.target.files?.[0] || null;
     $('btnAnalyzeVideo').disabled = !state.videoFile;
+    if (state.videoFile) revokeAnalyzeVideoObjectUrl();
   });
 
   $('inputCaptureVideo').addEventListener('change', (e) => {

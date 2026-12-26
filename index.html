@@ -1,8 +1,8 @@
 <!DOCTYPE html>
 <html
     lang="zh-Hant"
-    data-app-version="20261226-16"
-    data-app-version-label="回放同步次數版（12/26）"
+    data-app-version="20261226-17"
+    data-app-version-label="分析同步次數版（12/26）"
     data-app-updated="2026-12-26"
   >
   <head>
@@ -12,7 +12,7 @@
       content="width=device-width, initial-scale=1, viewport-fit=cover"
     />
     <title>跳繩計算</title>
-    <link rel="stylesheet" href="style.css?v=20261226-16" />
+    <link rel="stylesheet" href="style.css?v=20261226-17" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link
       href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;600;700&display=swap"
@@ -268,9 +268,21 @@
           </button>
           <div class="progress-bar"><i id="videoProgress"></i></div>
           <div id="videoAnalyzeStatus" class="status"></div>
-          <div class="video-wrap hidden" id="videoPreviewWrap">
+          <div class="video-wrap exam-replay-wrap hidden" id="videoPreviewWrap">
             <video id="analyzeVideo" playsinline muted></video>
-            <canvas id="analyzeCanvas"></canvas>
+            <canvas id="analyzeCanvas" aria-hidden="true"></canvas>
+            <div class="exam-replay-overlay" data-replay-overlay aria-hidden="true">
+              <div class="exam-live-top-counts hidden" data-role="replay-top">
+                <span data-role="replay-top-right">右腳 0</span>
+                <span class="exam-live-top-sep" aria-hidden="true">｜</span>
+                <span data-role="replay-top-left">左腳 0</span>
+              </div>
+              <div class="exam-foot-markers hidden" data-role="replay-foot-markers">
+                <div class="exam-foot-marker exam-foot-marker-screen-left" data-role="marker-screen-left"></div>
+                <div class="exam-foot-marker exam-foot-marker-screen-right" data-role="marker-screen-right"></div>
+              </div>
+              <p class="exam-replay-timeline-notice hidden" data-role="no-timeline"></p>
+            </div>
           </div>
         </div>
         <div class="card hidden" id="resultCard">
@@ -348,6 +360,6 @@
       <button type="button" data-panel="help">使用說明</button>
     </nav>
 
-    <script type="module" src="app.js?v=20261226-16"></script>
+    <script type="module" src="app.js?v=20261226-17"></script>
   </body>
 </html>
