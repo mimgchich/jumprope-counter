@@ -5,7 +5,7 @@ import {
   parseSensitivityText,
   DEFAULT_SENSITIVITY,
   JUDGE,
-} from './judge.js';
+} from './judge.js?v=20261226-2';
 
 const STORAGE_SENS = 'jumprope-sensitivity-v1';
 const STORAGE_RECORDS = 'jumprope-records-v1';
@@ -43,27 +43,58 @@ function beginVideoAnalysisTimestampRound() {
   }
 }
 
+function errorTextBlob(err) {
+  return `${err?.message || ''} ${err?.stack || ''} ${String(err)}`.toLowerCase();
+}
+
 function isTimestampMismatchError(err) {
-  const msg = (err?.message || String(err)).toLowerCase();
-  return msg.includes('timestamp') && msg.includes('mismatch');
+  const blob = errorTextBlob(err);
+  return blob.includes('timestamp') && blob.includes('mismatch');
 }
 
 function friendlyAnalyzeError(err) {
-  const msg = err?.message || String(err);
   if (isTimestampMismatchError(err)) {
     return '分析失敗：姿勢辨識時間戳異常，已自動重試仍失敗，請重新整理頁面再試一次。';
   }
+  const raw = err?.message || String(err);
+  const msg = raw.split('\n')[0].trim();
   if (msg.includes('無法播放影片')) {
     return `分析失敗：${msg}。請確認影片格式，或改用其他瀏覽器／裝置再試。`;
   }
-  if (msg.includes('逾時') || msg.includes('卡住')) {
+  if (msg.includes('逾時') || msg.includes('卡住') || msg.includes('備援取樣')) {
     return `分析失敗：${msg}。請縮短影片或稍後重試；若持續失敗可重新整理頁面。`;
   }
-  if (msg.includes('模型')) {
+  if (msg.includes('模型') || msg.includes('重建')) {
     return `分析失敗：${msg}。請檢查網路後重試載入模型。`;
   }
+  if (
+    !msg ||
+    /^error\b/i.test(msg) ||
+    /runtimeerror|abort\(/i.test(msg) ||
+    /^at\s+/i.test(msg) ||
+    /\(native code\)/i.test(msg)
+  ) {
+    return '分析失敗：姿勢辨識執行異常。請重新整理頁面或換一支影片再試。';
+  }
   const short = msg.length > 120 ? `${msg.slice(0, 117)}…` : msg;
+  if (/[a-z]{4,}/i.test(short) && !/[\u4e00-\u9fff]/.test(short)) {
+    return '分析失敗：姿勢辨識執行異常。請重新整理頁面或換一支影片再試。';
+  }
   return `分析失敗：${short}。請重新整理頁面或換一支影片再試。`;
+}
+
+function runDetectForVideo(landmarker, source, { frameStep = false, hintMs } = {}) {
+  const ts = frameStep
+    ? allocVideoDetectFrameTimestamp()
+    : allocVideoDetectTimestamp(hintMs ?? performance.now());
+  try {
+    return landmarker.detectForVideo(source, ts);
+  } catch (e) {
+    if (isTimestampMismatchError(e)) {
+      throw new Error('姿勢辨識時間戳異常');
+    }
+    throw e;
+  }
 }
 
 let mpVision = null;
@@ -428,6 +459,7 @@ function startExam() {
   let counting = false;
 
   speechCountdown(state.durationSec, () => {
+    beginVideoAnalysisTimestampRound();
     examStartMedia = video.currentTime || 0;
     counting = true;
     const t0 = performance.now();
@@ -444,8 +476,19 @@ function startExam() {
 
   const loop = () => {
     if (state.examRunning && counting && state.poseLandmarker && video.readyState >= 2) {
-      const ts = allocVideoDetectTimestamp(performance.now());
-      const res = state.poseLandmarker.detectForVideo(video, ts);
+      let res;
+      try {
+        res = runDetectForVideo(state.poseLandmarker, video, {
+          hintMs: performance.now(),
+        });
+      } catch (e) {
+        const camStatus = $('cameraStatus');
+        camStatus.textContent = friendlyAnalyzeError(e).replace(/^分析失敗：/, '測驗中斷：');
+        camStatus.classList.add('error');
+        stopExam();
+        examRaf = null;
+        return;
+      }
       if (res?.landmarks?.[0]) {
         const t = Math.max(0, video.currentTime - examStartMedia);
         if (t <= state.durationSec + 0.5) {
@@ -939,8 +982,7 @@ async function drawDetectFrame(landmarker, video, canvas, ctx, rotation, mediaTi
   canvas.width = cw;
   canvas.height = ch;
   drawFrameWithRotation(ctx, video, cw, ch, rotation);
-  const ts = allocVideoDetectFrameTimestamp();
-  const res = landmarker.detectForVideo(canvas, ts);
+  const res = runDetectForVideo(landmarker, canvas, { frameStep: true });
   if (res?.landmarks?.[0]) {
     return { t: mediaTime, landmarks: res.landmarks[0] };
   }
@@ -1167,11 +1209,11 @@ async function analyzeVideoFile({ captureBackup = false } = {}) {
         );
       } catch (playErr) {
         if (isTimestampMismatchError(playErr)) throw playErr;
-        const playMsg = playErr.message || String(playErr);
+        const playMsg = (playErr?.message || String(playErr)).split('\n')[0];
         const fallbackHint =
           playMsg.includes('備援') || playMsg.includes('逾時') || playMsg.includes('卡住')
             ? playMsg
-            : `${playMsg} · 啟用 seek 備援…`;
+            : '播放取樣不順利，改以 seek 備援取樣（約每秒 30 格）…';
         status.textContent = fallbackHint;
         return sampleVideoSeekFallback(
           video,
