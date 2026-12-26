@@ -22,8 +22,11 @@ import {
   buildAnkleTrajectoryFromFrames,
   anklePointAtTime,
   nearestAnklePointInFrames,
+  soleFromLandmarks,
+  footMarkerOutsideClassFromVideoNorm,
+  FOOT_MARKER_OUTSIDE_CLASSES,
   applyFootMarkerToElement,
-} from './judge.js?v=20261227-3';
+} from './judge.js?v=20261227-4';
 
 const STORAGE_SENS = 'jumprope-sensitivity-v1';
 const STORAGE_RECORDS = 'jumprope-records-v1';
@@ -844,10 +847,22 @@ function resetExamPreviewOverlays() {
   const topLeft = $('examTopLeftCount');
   if (topRight) topRight.textContent = '右腳 0';
   if (topLeft) topLeft.textContent = '左腳 0';
+  applyTopCountFootColorClasses(topRight, topLeft);
   $('examFootMarkers')?.classList.add('hidden');
   setFootMarkersLayoutMode($('examFootMarkers'), false);
   for (const id of ['examFootMarkerScreenLeft', 'examFootMarkerScreenRight']) {
     applyFootMarkerToElement($(id), { kind: 'empty' });
+  }
+}
+
+function applyTopCountFootColorClasses(rightEl, leftEl) {
+  if (rightEl) {
+    rightEl.classList.add('top-count-foot-right');
+    rightEl.classList.remove('top-count-foot-left');
+  }
+  if (leftEl) {
+    leftEl.classList.add('top-count-foot-left');
+    leftEl.classList.remove('top-count-foot-right');
   }
 }
 
@@ -880,6 +895,7 @@ function resetReplayOverlayDom(video) {
   const topLeft = overlay.querySelector('[data-role="replay-top-left"]');
   if (topRight) topRight.textContent = '右腳 0';
   if (topLeft) topLeft.textContent = '左腳 0';
+  applyTopCountFootColorClasses(topRight, topLeft);
   const markersWrap = overlay.querySelector('[data-role="replay-foot-markers"]');
   setFootMarkersLayoutMode(markersWrap, false);
   for (const el of overlay.querySelectorAll('[data-role="marker-screen-left"], [data-role="marker-screen-right"]')) {
@@ -931,10 +947,11 @@ function applyReplayOverlayToDom(overlay, overlayState, cameraFacing, positionin
   const topLeft = overlay.querySelector('[data-role="replay-top-left"]');
   if (topRight) topRight.textContent = `右腳 ${overlayState.rightSuccessCount}`;
   if (topLeft) topLeft.textContent = `左腳 ${overlayState.leftReferenceCount}`;
+  applyTopCountFootColorClasses(topRight, topLeft);
   for (const foot of ['left', 'right']) {
     const el = footMarkerElInContainer(markersWrap, foot, mirror);
     if (!el) continue;
-    applyFootMarkerToElement(el, overlayState.markers[foot]);
+    applyFootMarkerToElement(el, overlayState.markers[foot], foot);
   }
   const video = overlay.closest('.video-wrap')?.querySelector('video');
   const metrics = video ? videoWrapContainMetrics(video) : null;
@@ -1060,6 +1077,7 @@ function updateExamPreviewOverlays(result) {
     top.classList.remove('hidden');
     topRight.textContent = `右腳 ${result.rightSuccessCount}`;
     topLeft.textContent = `左腳 ${result.leftReferenceCount}`;
+    applyTopCountFootColorClasses(topRight, topLeft);
   }
 
   const markersWrap = $('examFootMarkers');
@@ -1079,7 +1097,7 @@ function updateExamPreviewOverlays(result) {
         events.slice(0, i + 1),
         Number.POSITIVE_INFINITY
       );
-      applyFootMarkerToElement(el, partialOverlay.markers[ev.foot]);
+      applyFootMarkerToElement(el, partialOverlay.markers[ev.foot], ev.foot);
     }
   }
   examSession.lastOverlayEventIndex = events.length - 1;
@@ -1098,14 +1116,13 @@ function positionLiveExamFootMarkers(landmarks) {
     : 0;
   const overlayState = computeReplayOverlayFromEvents(partial.events, t + 0.001);
   setFootMarkersLayoutMode(markersWrap, false);
-  const vis = (p) => p?.visibility ?? p?.presence ?? 0;
-  const ankleIdx = { left: 27, right: 28 };
+  const soles = soleFromLandmarks(landmarks, 0.35);
   for (const foot of ['left', 'right']) {
     const el = footMarkerElInContainer(markersWrap, foot, mirror);
     const m = overlayState.markers[foot];
     if (!el || !m || m.kind === 'empty') continue;
-    const p = landmarks[ankleIdx[foot]];
-    if (!p || vis(p) < 0.35) continue;
+    const p = soles[foot];
+    if (!p) continue;
     positionFootMarkerEl(el, p.x, p.y, metrics.layout, metrics.cw, metrics.ch, mirror);
   }
   clampFootMarkersInWrap(markersWrap);
@@ -1118,6 +1135,7 @@ function showExamPreviewOverlaysForCounting() {
   const topLeft = $('examTopLeftCount');
   if (topRight) topRight.textContent = '右腳 0';
   if (topLeft) topLeft.textContent = '左腳 0';
+  applyTopCountFootColorClasses(topRight, topLeft);
   for (const id of ['examFootMarkerScreenLeft', 'examFootMarkerScreenRight']) {
     applyFootMarkerToElement($(id), { kind: 'empty' });
   }
@@ -1299,6 +1317,7 @@ function setFootMarkersLayoutMode(markersWrap, legacyFixed) {
     el.style.left = '';
     el.style.top = '';
     el.style.setProperty('--marker-shift-x', '0px');
+    el.classList.remove(...FOOT_MARKER_OUTSIDE_CLASSES);
   }
 }
 
@@ -1376,6 +1395,8 @@ function positionFootMarkerEl(el, normX, normY, layout, containerW, containerH, 
   );
   el.style.left = `${leftPct}%`;
   el.style.top = `${topPct}%`;
+  el.classList.remove(...FOOT_MARKER_OUTSIDE_CLASSES);
+  el.classList.add(footMarkerOutsideClassFromVideoNorm(normX, mirrorX));
 }
 
 function resolveAnklePointForFoot({

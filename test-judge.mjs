@@ -11,6 +11,11 @@ import {
   footMarkerDomHtml,
   FOOT_MARKER_SYMBOL_SUCCESS,
   FOOT_MARKER_SYMBOL_STUCK,
+  POSE,
+  soleFromLandmarks,
+  anatomicalFootMarkerColorClass,
+  footMarkerOutsideClassFromVideoNorm,
+  nearestAnklePointInFrames,
   recordingHasSavedTimeline,
   recordingHasSavedAnkleTrajectory,
   recordingHasSavedSubtitles,
@@ -634,6 +639,69 @@ function testFootMarkerDisplaySideBySide() {
   console.log('OK 腳邊標記：符號與累積數字並排');
 }
 
+function testSoleFromLandmarksHeelToeAndFallback() {
+  const vis = 0.9;
+  const mk = (x, y) => ({ x, y, visibility: vis });
+  const bothFeet = Array.from({ length: 33 }, () => mk(0.5, 0.5));
+  bothFeet[POSE.LEFT_HEEL] = mk(0.4, 0.72);
+  bothFeet[POSE.LEFT_FOOT_INDEX] = mk(0.42, 0.76);
+  const leftBoth = soleFromLandmarks(bothFeet);
+  assert(leftBoth.left, '腳跟腳尖皆可見應有左腳底');
+  assert(Math.abs(leftBoth.left.x - 0.41) < 1e-6, '左腳底 x 為腳跟腳尖中點');
+  assert(leftBoth.left.y === 0.76, '左腳底 y 取較低（max y）');
+
+  const heelOnly = Array.from({ length: 33 }, () => mk(0.5, 0.5));
+  heelOnly[POSE.RIGHT_HEEL] = mk(0.6, 0.7);
+  heelOnly[POSE.RIGHT_FOOT_INDEX] = { x: 0.61, y: 0.71, visibility: 0.1 };
+  heelOnly[POSE.RIGHT_ANKLE] = { x: 0.5, y: 0.5, visibility: 0.1 };
+  const rightHeel = soleFromLandmarks(heelOnly);
+  assert(rightHeel.right?.x === 0.6 && rightHeel.right?.y === 0.7, '僅腳跟可見用腳跟');
+
+  const ankleOnly = Array.from({ length: 33 }, () => mk(0.5, 0.5));
+  ankleOnly[POSE.LEFT_HEEL] = { x: 0.3, y: 0.7, visibility: 0.1 };
+  ankleOnly[POSE.LEFT_FOOT_INDEX] = { x: 0.32, y: 0.72, visibility: 0.1 };
+  ankleOnly[POSE.LEFT_ANKLE] = mk(0.35, 0.68);
+  const leftAnkle = soleFromLandmarks(ankleOnly);
+  assert(leftAnkle.left?.x === 0.35, '腳跟腳尖皆不可見退回腳踝');
+
+  const trajFrame = synthFrame(0, { leftLift: 0.01, rightLift: 0.01 });
+  const fromSynth = soleFromLandmarks(trajFrame.landmarks);
+  assert(fromSynth.left && fromSynth.right, '合成影格應有腳底點');
+  const nearest = nearestAnklePointInFrames([trajFrame], 0, 'left');
+  assert(nearest && nearest.y >= fromSynth.left.y - 0.001, '軌跡點應為腳底高度');
+  console.log('OK 腳底點：腳跟腳尖中點／單點／腳踝 fallback');
+}
+
+function testFootMarkerFootColorAndOutside() {
+  assert(anatomicalFootMarkerColorClass('right') === 'foot-right', '右腳色 class');
+  assert(anatomicalFootMarkerColorClass('left') === 'foot-left', '左腳色 class');
+  assert(anatomicalFootMarkerColorClass('x') == null, '未知腳別無 class');
+
+  const overlay = computeReplayOverlayFromEvents(
+    [{ time: 0.5, foot: 'right', judgment: JUDGE.SUCCESS }],
+    1
+  );
+  assert(overlay.markers.right.foot === 'right', '標記物件帶解剖 foot');
+
+  assert(
+    footMarkerOutsideClassFromVideoNorm(0.2, false) === 'marker-outside-left',
+    '畫面左側腳底→標記在左外側'
+  );
+  assert(
+    footMarkerOutsideClassFromVideoNorm(0.8, false) === 'marker-outside-right',
+    '畫面右側腳底→標記在右外側'
+  );
+  assert(
+    footMarkerOutsideClassFromVideoNorm(0.2, true) === 'marker-outside-right',
+    '鏡像後左側腳底在畫面右→標記右外側'
+  );
+  assert(
+    footMarkerOutsideClassFromVideoNorm(0.8, true) === 'marker-outside-left',
+    '鏡像後右側腳底在畫面左→標記左外側'
+  );
+  console.log('OK 腳邊標記：左右色 class 與外側方向（含鏡像）');
+}
+
 function testMarkerDomSlotFrontRear() {
   assert(
     markerDomSlotForAnatomicalFoot('left', true) === 'screenRight',
@@ -845,6 +913,8 @@ function run() {
   testAnalyzeInProgressOverlayAtTime();
   testReplayOverlayUnsortedAndBoundary();
   testFootMarkerDisplaySideBySide();
+  testSoleFromLandmarksHeelToeAndFallback();
+  testFootMarkerFootColorAndOutside();
   testMarkerDomSlotFrontRear();
   testSubtitleBeforeRecordingStart();
   testPreCountdownSubtitleSequence();

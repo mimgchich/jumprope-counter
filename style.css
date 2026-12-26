@@ -511,7 +511,7 @@ input[type="range"] {
   position: absolute;
   left: 50%;
   top: 50%;
-  transform: translate(calc(-50% + var(--marker-shift-x, 0px)), calc(-100% - 6px));
+  transform: translate(calc(-50% + var(--marker-shift-x, 0px)), -50%);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -539,6 +539,34 @@ input[type="range"] {
   font-variant-numeric: tabular-nums;
 }
 
+.exam-foot-marker.marker-outside-left {
+  transform: translate(calc(-100% - 12px + var(--marker-shift-x, 0px)), -50%);
+}
+
+.exam-foot-marker.marker-outside-right {
+  transform: translate(calc(12px + var(--marker-shift-x, 0px)), -50%);
+}
+
+.exam-foot-marker.foot-right .foot-marker-count {
+  color: #ffc04d;
+}
+
+.exam-foot-marker.foot-left .foot-marker-count {
+  color: #7dd3fc;
+}
+
+.exam-foot-marker .foot-marker-symbol {
+  color: #f0f4f8;
+}
+
+.exam-live-top-counts .top-count-foot-right {
+  color: #ffc04d;
+}
+
+.exam-live-top-counts .top-count-foot-left {
+  color: #7dd3fc;
+}
+
 .exam-foot-markers.foot-markers-legacy-fixed .exam-foot-marker {
   position: static;
   transform: none;
@@ -549,11 +577,11 @@ input[type="range"] {
   text-shadow: 0 1px 5px rgba(0, 0, 0, 0.92);
 }
 
-.exam-foot-marker.ok {
+.exam-foot-marker.ok .foot-marker-symbol {
   color: var(--accent2);
 }
 
-.exam-foot-marker.fail {
+.exam-foot-marker.fail .foot-marker-symbol {
   color: var(--danger);
 }
 

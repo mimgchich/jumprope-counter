@@ -1,15 +1,19 @@
 /**
  * 跳繩判定純函數（Node / 瀏覽器）
- * 腳踝 27/28，手腕 15/16
+ * 腳踝 27/28、腳跟 29/30、腳尖 31/32；手腕 15/16
  */
 
 export const POSE = {
   LEFT_WRIST: 15,
   RIGHT_WRIST: 16,
-  LEFT_ANKLE: 27,
-  RIGHT_ANKLE: 28,
   LEFT_HIP: 23,
   RIGHT_HIP: 24,
+  LEFT_ANKLE: 27,
+  RIGHT_ANKLE: 28,
+  LEFT_HEEL: 29,
+  RIGHT_HEEL: 30,
+  LEFT_FOOT_INDEX: 31,
+  RIGHT_FOOT_INDEX: 32,
 };
 
 export const DEFAULT_SENSITIVITY = {
@@ -829,7 +833,8 @@ export function mirrorNormX(x, mirrorX) {
   return mirrorX ? 1 - nx : nx;
 }
 
-const FOOT_MARKER_OFFSET_NORM_Y = -0.045;
+/** 腳邊標記垂直偏移（0＝對齊腳底正規化 y，不再上移到腳踝） */
+const FOOT_MARKER_OFFSET_NORM_Y = 0;
 
 /**
  * 將影片正規化座標 (0–1) 換算為覆蓋層容器內的百分比定位（含 letterbox 與可選鏡像 x）。
@@ -884,18 +889,58 @@ function landmarkVisibility(p) {
   return p?.visibility ?? p?.presence ?? 0;
 }
 
-function anklesFromLandmarks(landmarks, minConfidence = 0.35) {
+function solePointFromHeelToe(heel, toe, minConfidence) {
+  const hOk = heel && landmarkVisibility(heel) >= minConfidence;
+  const tOk = toe && landmarkVisibility(toe) >= minConfidence;
+  if (hOk && tOk) {
+    return {
+      x: (heel.x + toe.x) / 2,
+      y: Math.max(heel.y, toe.y),
+    };
+  }
+  if (hOk) return { x: heel.x, y: heel.y };
+  if (tOk) return { x: toe.x, y: toe.y };
+  return null;
+}
+
+/**
+ * 腳底定位：腳跟＋腳尖可見時取中點 x、較低 y；單點 fallback；皆不可見才用腳踝。
+ */
+export function soleFromLandmarks(landmarks, minConfidence = 0.35) {
   const out = {};
   if (!landmarks?.length) return out;
-  const l = landmarks[POSE.LEFT_ANKLE];
-  const r = landmarks[POSE.RIGHT_ANKLE];
-  if (l && landmarkVisibility(l) >= minConfidence) {
-    out.left = { x: l.x, y: l.y };
+  const leftSole = solePointFromHeelToe(
+    landmarks[POSE.LEFT_HEEL],
+    landmarks[POSE.LEFT_FOOT_INDEX],
+    minConfidence
+  );
+  if (leftSole) {
+    out.left = leftSole;
+  } else {
+    const la = landmarks[POSE.LEFT_ANKLE];
+    if (la && landmarkVisibility(la) >= minConfidence) {
+      out.left = { x: la.x, y: la.y };
+    }
   }
-  if (r && landmarkVisibility(r) >= minConfidence) {
-    out.right = { x: r.x, y: r.y };
+  const rightSole = solePointFromHeelToe(
+    landmarks[POSE.RIGHT_HEEL],
+    landmarks[POSE.RIGHT_FOOT_INDEX],
+    minConfidence
+  );
+  if (rightSole) {
+    out.right = rightSole;
+  } else {
+    const ra = landmarks[POSE.RIGHT_ANKLE];
+    if (ra && landmarkVisibility(ra) >= minConfidence) {
+      out.right = { x: ra.x, y: ra.y };
+    }
   }
   return out;
+}
+
+/** @deprecated 請用 soleFromLandmarks（欄位 ankleTrajectory 仍為相容名稱） */
+export function anklesFromLandmarks(landmarks, minConfidence = 0.35) {
+  return soleFromLandmarks(landmarks, minConfidence);
 }
 
 const DEFAULT_ANKLE_TRAJ_MIN_INTERVAL_SEC = 0.1;
@@ -922,7 +967,7 @@ export function buildAnkleTrajectoryFromFrames(frames, opts = {}) {
     if (!frame?.landmarks) continue;
     const t = frame.t;
     if (traj.length && t - lastT < minInterval) continue;
-    const raw = anklesFromLandmarks(frame.landmarks, opts.minConfidence);
+    const raw = soleFromLandmarks(frame.landmarks, opts.minConfidence);
     if (!raw.left && !raw.right) continue;
     const row = { t };
     const mapPoint = (pt) =>
@@ -982,8 +1027,8 @@ export function nearestAnklePointInFrames(frames, timeSec, foot, opts = {}) {
   let best = null;
   let bestDt = Infinity;
   for (const frame of frames) {
-    const ankles = anklesFromLandmarks(frame.landmarks, opts.minConfidence);
-    const pt = ankles[foot];
+    const soles = soleFromLandmarks(frame.landmarks, opts.minConfidence);
+    const pt = soles[foot];
     if (!pt) continue;
     const dt = Math.abs(frame.t - t);
     if (dt < bestDt) {
@@ -1023,6 +1068,24 @@ export function markerDomSlotForAnatomicalFoot(foot, mirrorPreviewX) {
   return mirrorPreviewX ? 'screenLeft' : 'screenRight';
 }
 
+/** 解剖左右腳對應的標記底色／數字用 class（與畫面槽位無關）。 */
+export function anatomicalFootMarkerColorClass(foot) {
+  if (foot === 'left') return 'foot-left';
+  if (foot === 'right') return 'foot-right';
+  return null;
+}
+
+/**
+ * 標記應在腳底畫面位置的哪一外側（依鏡像後的影片正規化 x，非解剖左右）。
+ */
+export function footMarkerOutsideClassFromVideoNorm(normX, mirrorX) {
+  const sx = mirrorNormX(normX, mirrorX);
+  return sx < 0.5 ? 'marker-outside-left' : 'marker-outside-right';
+}
+
+export const FOOT_MARKER_OUTSIDE_CLASSES = ['marker-outside-left', 'marker-outside-right'];
+export const FOOT_MARKER_FOOT_CLASSES = ['foot-left', 'foot-right'];
+
 const REPLAY_MARKER_EMPTY = { kind: 'empty' };
 
 export const FOOT_MARKER_SYMBOL_SUCCESS = '✓';
@@ -1056,14 +1119,18 @@ export function footMarkerDomHtml(marker) {
 }
 
 /** 將標記狀態套用到單一 .exam-foot-marker 元素（即時／回放／分析共用）。 */
-export function applyFootMarkerToElement(el, marker) {
+export function applyFootMarkerToElement(el, marker, foot) {
   if (!el) return;
+  const anatomicalFoot = foot ?? marker?.foot;
+  el.classList.remove(...FOOT_MARKER_FOOT_CLASSES);
   if (!marker || marker.kind === 'empty') {
     el.textContent = '';
     el.innerHTML = '';
     el.classList.remove('ok', 'fail');
     return;
   }
+  const footClass = anatomicalFootMarkerColorClass(anatomicalFoot);
+  if (footClass) el.classList.add(footClass);
   el.innerHTML = footMarkerDomHtml(marker);
   if (marker.kind === 'success') {
     el.classList.add('ok');
@@ -1097,16 +1164,16 @@ export function computeReplayOverlayFromEvents(events, currentTimeSec) {
     if (ev.judgment === JUDGE.SUCCESS) {
       if (ev.foot === 'right') {
         rightSuccessCount += 1;
-        markers.right = { kind: 'success', count: rightSuccessCount };
+        markers.right = { kind: 'success', count: rightSuccessCount, foot: 'right' };
       } else if (ev.foot === 'left') {
         leftReferenceCount += 1;
-        markers.left = { kind: 'success', count: leftReferenceCount };
+        markers.left = { kind: 'success', count: leftReferenceCount, foot: 'left' };
       }
     } else if (ev.judgment === JUDGE.STUCK) {
       if (ev.foot === 'right') {
-        markers.right = { kind: 'stuck', count: rightSuccessCount };
+        markers.right = { kind: 'stuck', count: rightSuccessCount, foot: 'right' };
       } else if (ev.foot === 'left') {
-        markers.left = { kind: 'stuck', count: leftReferenceCount };
+        markers.left = { kind: 'stuck', count: leftReferenceCount, foot: 'left' };
       }
     }
   }
@@ -1148,8 +1215,26 @@ export function synthFrame(t, cfg) {
       let x = cx;
       let y = baseY;
       if (i === POSE.LEFT_HIP || i === POSE.RIGHT_HIP) y = hipY;
-      if (i === POSE.LEFT_ANKLE) y = baseY - leftLift;
-      if (i === POSE.RIGHT_ANKLE) y = baseY - rightLift;
+      const leftAnkleY = baseY - leftLift;
+      const rightAnkleY = baseY - rightLift;
+      if (i === POSE.LEFT_ANKLE) y = leftAnkleY;
+      if (i === POSE.RIGHT_ANKLE) y = rightAnkleY;
+      if (i === POSE.LEFT_HEEL) {
+        x = cx - 0.09;
+        y = leftAnkleY + 0.008;
+      }
+      if (i === POSE.RIGHT_HEEL) {
+        x = cx + 0.09;
+        y = rightAnkleY + 0.008;
+      }
+      if (i === POSE.LEFT_FOOT_INDEX) {
+        x = cx - 0.06;
+        y = leftAnkleY + 0.018;
+      }
+      if (i === POSE.RIGHT_FOOT_INDEX) {
+        x = cx + 0.06;
+        y = rightAnkleY + 0.018;
+      }
       if (i === POSE.LEFT_WRIST) {
         x = cx - 0.15;
         y = wristY;
