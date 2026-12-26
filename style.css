@@ -416,6 +416,26 @@ input[type="range"] {
   line-height: 1.1;
 }
 
+#countdownDisplay {
+  font-size: clamp(1.35rem, 9vw, 2.4rem);
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  hyphens: auto;
+  max-width: 100%;
+}
+
+.exam-hud.countdown-text-long #countdownDisplay {
+  font-size: clamp(1.1rem, 5.5vw, 1.65rem);
+  line-height: 1.25;
+}
+
+.exam-phase-overlay:not(.hidden) .exam-phase-text {
+  font-size: clamp(1.35rem, 9vw, 2.6rem);
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  padding-inline: 4px;
+}
+
 .hud .label {
   color: var(--muted);
   font-size: 0.85rem;

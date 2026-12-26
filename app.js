@@ -5,7 +5,7 @@ import {
   parseSensitivityText,
   DEFAULT_SENSITIVITY,
   JUDGE,
-} from './judge.js?v=20261226-8';
+} from './judge.js?v=20261226-9';
 
 const STORAGE_SENS = 'jumprope-sensitivity-v1';
 const STORAGE_RECORDS = 'jumprope-records-v1';
@@ -349,10 +349,65 @@ function durationAnnounceText(durationSec) {
   return `跑步跳${durationSec}秒`;
 }
 
+let speechVoicesCache = [];
+let speechVoicesListenerReady = false;
+
+function refreshSpeechVoices() {
+  try {
+    const voices = window.speechSynthesis?.getVoices();
+    if (voices?.length) speechVoicesCache = voices;
+  } catch {
+  }
+}
+
+function ensureSpeechVoicesListener() {
+  if (speechVoicesListenerReady) return;
+  speechVoicesListenerReady = true;
+  const synth = window.speechSynthesis;
+  if (!synth) return;
+  synth.addEventListener('voiceschanged', refreshSpeechVoices);
+  refreshSpeechVoices();
+}
+
+function pickZhTwVoice() {
+  const voices =
+    speechVoicesCache.length > 0
+      ? speechVoicesCache
+      : window.speechSynthesis?.getVoices() || [];
+  const match = (fn) => voices.find(fn);
+  return (
+    match((v) => v.lang === 'zh-TW' || v.lang?.toLowerCase().startsWith('zh-tw')) ||
+    match((v) => v.lang === 'zh-Hant' || v.lang?.toLowerCase().startsWith('zh-hant')) ||
+    match((v) => v.lang === 'zh-CN' || v.lang?.toLowerCase().startsWith('zh-cn')) ||
+    match((v) => v.lang === 'zh' || v.lang?.toLowerCase().startsWith('zh')) ||
+    null
+  );
+}
+
+/** iOS Safari：須在使用者手勢當下解鎖 speechSynthesis */
+function unlockSpeechSynthesis() {
+  try {
+    ensureSpeechVoicesListener();
+    const synth = window.speechSynthesis;
+    if (!synth) return;
+    synth.resume();
+    refreshSpeechVoices();
+    const u = new SpeechSynthesisUtterance(' ');
+    u.volume = 0;
+    u.rate = 2;
+    u.lang = 'zh-TW';
+    const voice = pickZhTwVoice();
+    if (voice) u.voice = voice;
+    synth.speak(u);
+    synth.resume();
+  } catch {
+  }
+}
+
 function showVoiceFallbackHint() {
   const el = $('examVoiceHint');
   if (!el) return;
-  el.textContent = '語音無法播放，畫面倒數仍會進行。';
+  el.textContent = '語音無法播放，畫面倒數仍會進行';
   el.classList.remove('hidden');
 }
 
@@ -363,26 +418,62 @@ function hideVoiceFallbackHint() {
   el.classList.add('hidden');
 }
 
-function speakZhTw(text, { interrupt = false, session = examSession } = {}) {
+function speakZhTw(text, { interrupt = false, session = examSession, onend } = {}) {
+  let backupId = null;
+  let ended = false;
+  const finish = () => {
+    if (ended) return;
+    ended = true;
+    if (backupId != null) {
+      clearTimeout(backupId);
+      backupId = null;
+    }
+    onend?.();
+  };
   try {
+    ensureSpeechVoicesListener();
     const synth = window.speechSynthesis;
     if (!synth) throw new Error('no speech');
     if (interrupt) synth.cancel();
+    synth.resume();
     const u = new SpeechSynthesisUtterance(text);
     u.lang = 'zh-TW';
+    const voice = pickZhTwVoice();
+    if (voice) u.voice = voice;
     u.rate = 1.05;
+    u.onend = finish;
     u.onerror = () => {
       if (session && !session.voiceWarned) {
         session.voiceWarned = true;
         showVoiceFallbackHint();
       }
+      finish();
     };
+    const backupMs = Math.min(12000, Math.max(2000, String(text).length * 380));
+    backupId = window.setTimeout(finish, backupMs);
     synth.speak(u);
+    synth.resume();
   } catch {
     if (session && !session?.voiceWarned) {
       session.voiceWarned = true;
       showVoiceFallbackHint();
     }
+    finish();
+  }
+}
+
+function setCountdownScreenText(text, { overlayTone } = {}) {
+  const display = $('countdownDisplay');
+  if (display) display.textContent = text;
+  const wrap = display?.closest('.exam-hud');
+  if (wrap) {
+    const long = String(text).length > 4;
+    wrap.classList.toggle('countdown-text-long', long);
+  }
+  if (overlayTone !== false) {
+    const tone =
+      overlayTone === 'ok' || overlayTone === 'warn' ? overlayTone : 'default';
+    setExamPhaseOverlay(text, tone);
   }
 }
 
@@ -488,6 +579,7 @@ function newExamSession() {
     manualBypass: false,
     voiceWarned: false,
     endCountSpoken: new Set(),
+    endFiveAnnounced: false,
     countdownStarted: false,
     finalizing: false,
     positionTimeoutId: null,
@@ -1347,6 +1439,8 @@ async function openCamera() {
   showPanel('exam');
   $('examResultCard').classList.add('hidden');
   resetExamFlowUi();
+  // 必須在 reset 的 cancel 之後、仍在點按手勢內解鎖，否則 iOS 會把解鎖句清掉
+  unlockSpeechSynthesis();
   state.examRunning = false;
   examCounting = false;
   const video = $('examVideo');
@@ -1495,9 +1589,10 @@ function startPreCountdownSequence() {
   syncExamActionButtons();
   setExamPhaseOverlay('準備倒數');
   const announce = durationAnnounceText(state.durationSec);
-  $('countdownDisplay').textContent = announce;
-  speakZhTw(announce, { interrupt: true, session: examSession });
-  const digits = ['五', '四', '三', '二', '一'];
+  setCountdownScreenText(announce);
+  speakZhTw(announce, { session: examSession });
+  const digits = ['5', '4', '3', '2', '1'];
+  const digitSpeak = ['五', '四', '三', '二', '一'];
   let tick = 0;
   registerExamInterval(() => {
     if (!examSession || examSession.cancelled || examPhase !== EXAM_PHASE.PRE_COUNTDOWN) {
@@ -1506,15 +1601,13 @@ function startPreCountdownSequence() {
     tick += 1;
     if (tick <= digits.length) {
       const label = digits[tick - 1];
-      $('countdownDisplay').textContent = label;
-      setExamPhaseOverlay(label);
-      speakZhTw(label, { interrupt: true, session: examSession });
+      setCountdownScreenText(label);
+      speakZhTw(digitSpeak[tick - 1], { session: examSession });
       return;
     }
     if (tick === digits.length + 1) {
-      $('countdownDisplay').textContent = '開始';
-      setExamPhaseOverlay('開始', 'ok');
-      speakZhTw('開始', { interrupt: true, session: examSession });
+      setCountdownScreenText('開始', { overlayTone: 'ok' });
+      speakZhTw('開始', { session: examSession });
       beep(1200, 0.18);
       beginCountingPhase();
     }
@@ -1526,7 +1619,9 @@ function beginCountingPhase() {
   clearExamSessionTimers();
   examPhase = EXAM_PHASE.COUNTING;
   examSession.endCountSpoken = new Set();
+  examSession.endFiveAnnounced = false;
   setExamPhaseOverlay('');
+  $('countdownDisplay')?.closest('.exam-hud')?.classList.remove('countdown-text-long');
   syncExamActionButtons();
   const video = $('examVideo');
   state.landmarkBuffer = [];
@@ -1543,23 +1638,31 @@ function beginCountingPhase() {
     const elapsed = (performance.now() - t0) / 1000;
     const remain = Math.max(0, state.durationSec - elapsed);
     if (remain > 5.05) {
-      $('countdownDisplay').textContent = remain.toFixed(1);
+      const display = $('countdownDisplay');
+      if (display) display.textContent = remain.toFixed(1);
+      setExamPhaseOverlay('');
     } else {
-      const sec = Math.min(5, Math.max(1, Math.ceil(remain - 0.001)));
-      $('countdownDisplay').textContent = String(sec);
-      setExamPhaseOverlay(String(sec));
-      if (!examSession.endCountSpoken.has(sec)) {
-        examSession.endCountSpoken.add(sec);
-        const label = String(sec);
-        speakZhTw(label, { interrupt: true, session: examSession });
+      if (!examSession.endFiveAnnounced) {
+        examSession.endFiveAnnounced = true;
+        setExamPhaseOverlay('最後5秒', 'warn');
+        $('countdownDisplay').textContent = '最後5秒';
+        speakZhTw('最後五秒', { session: examSession });
+      } else {
+        const sec = Math.min(5, Math.max(1, Math.ceil(remain - 0.001)));
+        $('countdownDisplay').textContent = String(sec);
+        setExamPhaseOverlay(String(sec), 'warn');
+        if (!examSession.endCountSpoken.has(sec)) {
+          examSession.endCountSpoken.add(sec);
+          const speakMap = { 5: '五', 4: '四', 3: '三', 2: '二', 1: '一' };
+          speakZhTw(speakMap[sec] || String(sec), { session: examSession });
+        }
       }
     }
     if (remain <= 0) {
       if (examSession.finalizing) return;
       examSession.finalizing = true;
-      $('countdownDisplay').textContent = '停';
-      setExamPhaseOverlay('停', 'warn');
-      speakZhTw('停', { interrupt: true, session: examSession });
+      setCountdownScreenText('停', { overlayTone: 'warn' });
+      speakZhTw('停', { session: examSession });
       beep(440, 0.25);
       endCountingPhase(true);
     }
@@ -1634,6 +1737,7 @@ function onExamStopClick() {
 
 function onManualStartCountdown() {
   if (!examSession || examPhase !== EXAM_PHASE.POSITIONING) return;
+  unlockSpeechSynthesis();
   examSession.manualBypass = true;
   examSession.stableSince = null;
   $('btnManualStartCountdown')?.classList.add('hidden');
