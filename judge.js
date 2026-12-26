@@ -508,6 +508,26 @@ export function analyzeJumpSequence(frames, options = {}) {
     events.push(ev);
   }
 
+  const SIMULTANEOUS_LANDING_MAX_SEC = 0.12;
+  let didSimultaneousFix = false;
+  const simultaneousPaired = new Set();
+  for (let i = 0; i < events.length - 1; i++) {
+    if (simultaneousPaired.has(i)) continue;
+    const a = events[i];
+    const b = events[i + 1];
+    if (a.foot === b.foot) continue;
+    if (b.time - a.time > SIMULTANEOUS_LANDING_MAX_SEC) continue;
+    simultaneousPaired.add(i);
+    simultaneousPaired.add(i + 1);
+    for (const e of [a, b]) {
+      e.judgment = JUDGE.GRAY;
+      e.note = '雙腳同時落地不計';
+      e.symbol = symbolFor(e);
+      e.wristAligned = false;
+    }
+    didSimultaneousFix = true;
+  }
+
   const RESCUE_NEIGHBOR_MAX_SEC = 0.42;
   const RESCUE_MIN_CANDIDATES = 4;
   const RESCUE_LIFT_FACTOR = 0.75;
@@ -563,7 +583,7 @@ export function analyzeJumpSequence(frames, options = {}) {
     didRescue = true;
   }
 
-  if (didRescue) {
+  if (didRescue || didSimultaneousFix) {
     const recount = countScoreFromEvents(events);
     rightSuccessCount = recount.rightSuccessCount;
     leftReferenceCount = recount.leftReferenceCount;

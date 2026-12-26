@@ -1,8 +1,8 @@
 <!DOCTYPE html>
 <html
     lang="zh-Hant"
-    data-app-version="20261227-5"
-    data-app-version-label="左右外側標記版（12/27）"
+    data-app-version="20261227-6"
+    data-app-version-label="同時落地判定版（12/27）"
     data-app-updated="2026-12-27"
   >
   <head>
@@ -12,7 +12,7 @@
       content="width=device-width, initial-scale=1, viewport-fit=cover"
     />
     <title>跳繩計算</title>
-    <link rel="stylesheet" href="style.css?v=20261227-5" />
+    <link rel="stylesheet" href="style.css?v=20261227-6" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link
       href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;600;700&display=swap"
@@ -62,6 +62,9 @@
           <input type="range" id="minConfidence" min="50" max="95" step="5" value="70" />
           <button type="button" class="btn btn-secondary" id="btnImportSens">
             匯入調校設定文字
+          </button>
+          <button type="button" class="btn btn-secondary" id="btnResetSensDefault">
+            恢復預設（抬腳 5.0%、手腕 0.15 秒、信心 70%）
           </button>
         </div>
 
@@ -367,6 +370,6 @@
       <button type="button" data-panel="help">使用說明</button>
     </nav>
 
-    <script type="module" src="app.js?v=20261227-5"></script>
+    <script type="module" src="app.js?v=20261227-6"></script>
   </body>
 </html>

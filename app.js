@@ -26,7 +26,7 @@ import {
   footMarkerOutsideClassForFoot,
   FOOT_MARKER_OUTSIDE_CLASSES,
   applyFootMarkerToElement,
-} from './judge.js?v=20261227-5';
+} from './judge.js?v=20261227-6';
 
 const STORAGE_SENS = 'jumprope-sensitivity-v1';
 const STORAGE_RECORDS = 'jumprope-records-v1';
@@ -335,18 +335,28 @@ function loadSensitivity() {
     }
   } catch {
   }
-  $('liftThreshold').value = state.sensitivity.liftThresholdPct * 100;
-  $('wristTolerance').value = state.sensitivity.wristToleranceSec * 100;
-  $('minConfidence').value = Math.round(state.sensitivity.minConfidence * 100);
-  updateSensLabels();
+  syncSensSlidersFromState();
+}
+
+function resetSensitivityToDefault() {
+  state.sensitivity = { ...DEFAULT_SENSITIVITY };
+  saveSensitivity();
+  syncSensSlidersFromState();
 }
 
 function saveSensitivity() {
   localStorage.setItem(STORAGE_SENS, JSON.stringify(state.sensitivity));
 }
 
+function syncSensSlidersFromState() {
+  $('liftThreshold').value = state.sensitivity.liftThresholdPct * 100;
+  $('wristTolerance').value = state.sensitivity.wristToleranceSec * 100;
+  $('minConfidence').value = Math.round(state.sensitivity.minConfidence * 100);
+  updateSensLabels();
+}
+
 function updateSensLabels() {
-  $('liftVal').textContent = `${state.sensitivity.liftThresholdPct.toFixed(1)}%`;
+  $('liftVal').textContent = `${(state.sensitivity.liftThresholdPct * 100).toFixed(1)}%`;
   $('wristVal').textContent = `${state.sensitivity.wristToleranceSec.toFixed(2)} 秒`;
   $('confVal').textContent = `${Math.round(state.sensitivity.minConfidence * 100)}%`;
 }
@@ -3742,6 +3752,8 @@ function bindUi() {
   for (const id of ['liftThreshold', 'wristTolerance', 'minConfidence']) {
     $(id).addEventListener('input', () => readSensFromUi());
   }
+
+  $('btnResetSensDefault').onclick = () => resetSensitivityToDefault();
 
   $('btnImportSens').onclick = () => {
     const text = prompt(

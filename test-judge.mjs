@@ -69,6 +69,90 @@ function testNormalAlternating() {
   console.log('OK 正常交替跳右腳計數');
 }
 
+function simultaneousBothFeet(durationSec = 4, hz = 1.5, fps = 30) {
+  const frames = [];
+  const dt = 1 / fps;
+  let phase = 0;
+  for (let t = 0; t <= durationSec; t += dt) {
+    phase += Math.PI * 2 * hz * dt;
+    const lift = Math.max(0, Math.sin(phase)) * 0.08;
+    frames.push(
+      synthFrame(t, {
+        leftLift: lift,
+        rightLift: lift,
+        wristPhase: phase * 2,
+        wristAmp: 0.04,
+      })
+    );
+  }
+  return frames;
+}
+
+function alternatingFootInterval(durationSec = 6, halfPeriodSec = 0.25, fps = 30) {
+  const frames = [];
+  const dt = 1 / fps;
+  const hz = 1 / (2 * halfPeriodSec);
+  let phase = 0;
+  for (let t = 0; t <= durationSec; t += dt) {
+    phase += Math.PI * 2 * hz * dt;
+    const rightLift = Math.max(0, Math.sin(phase)) * 0.08;
+    const leftLift = Math.max(0, Math.sin(phase + Math.PI)) * 0.08;
+    frames.push(
+      synthFrame(t, {
+        leftLift,
+        rightLift,
+        wristPhase: phase * 2,
+        wristAmp: 0.04,
+      })
+    );
+  }
+  return frames;
+}
+
+function testSimultaneousLandingNotCounted() {
+  const frames = simultaneousBothFeet();
+  const r = analyzeJumpSequence(frames, { windowEndSec: 4 });
+  const paired = r.events.filter(
+    (e, i, arr) =>
+      i < arr.length - 1 &&
+      e.foot !== arr[i + 1].foot &&
+      arr[i + 1].time - e.time <= 0.12
+  );
+  assert(paired.length > 0, '應有雙腳相近峰值事件');
+  for (let i = 0; i < r.events.length - 1; i++) {
+    const a = r.events[i];
+    const b = r.events[i + 1];
+    if (a.foot === b.foot) continue;
+    if (b.time - a.time > 0.12) continue;
+    assert(
+      a.judgment === JUDGE.GRAY && b.judgment === JUDGE.GRAY,
+      '同時落地配對應皆為 gray'
+    );
+    assert(
+      a.note.includes('同時落地') && b.note.includes('同時落地'),
+      'note 應說明同時落地不計'
+    );
+    assert(a.wristAligned === false && b.wristAligned === false, 'wristAligned 應為 false');
+  }
+  assert(r.rightSuccessCount === 0, `雙腳同跳右腳成功應為 0，得 ${r.rightSuccessCount}`);
+  assert(r.leftReferenceCount === 0, `雙腳同跳左腳參考應為 0，得 ${r.leftReferenceCount}`);
+  console.log('OK 雙腳同時落地不計成功');
+}
+
+function testAlternatingQuarterSecUnaffected() {
+  const frames = alternatingFootInterval(6, 0.25);
+  const r = analyzeJumpSequence(frames, { windowEndSec: 6 });
+  assert(
+    r.rightSuccessCount === 12,
+    `間隔約 0.25 秒交替右腳應為 12，得 ${r.rightSuccessCount}`
+  );
+  const successRights = r.events.filter(
+    (e) => e.foot === 'right' && e.judgment === JUDGE.SUCCESS
+  );
+  assert(successRights.length === 12, '右腳成功事件數應與計數一致');
+  console.log('OK 正常交替（約 0.25 秒）不受同時落地修正影響');
+}
+
 function testLeftStuckRightCounts() {
   const frames = [];
   const dt = 1 / 30;
@@ -937,6 +1021,8 @@ function run() {
   testSliderScaleLift();
   testFps15vs30Counts();
   testNormalAlternating();
+  testSimultaneousLandingNotCounted();
+  testAlternatingQuarterSecUnaffected();
   testLeftStuckRightCounts();
   testRightStuckNotCounted();
   testRestartPrepNotCounted();
