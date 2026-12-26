@@ -1,8 +1,8 @@
 <!DOCTYPE html>
 <html
     lang="zh-Hant"
-    data-app-version="20261226-17"
-    data-app-version-label="分析同步次數版（12/26）"
+    data-app-version="20261226-18"
+    data-app-version-label="語音字幕版（12/26）"
     data-app-updated="2026-12-26"
   >
   <head>
@@ -12,7 +12,7 @@
       content="width=device-width, initial-scale=1, viewport-fit=cover"
     />
     <title>跳繩計算</title>
-    <link rel="stylesheet" href="style.css?v=20261226-17" />
+    <link rel="stylesheet" href="style.css?v=20261226-18" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link
       href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;600;700&display=swap"
@@ -98,7 +98,7 @@
         <div class="card saved-recordings-card" id="savedRecordingsCardQuiz">
           <h2>本機保留錄影</h2>
           <p class="muted saved-recordings-note">
-            錄影保留在本機瀏覽器（IndexedDB），不會上傳。清除瀏覽器「網站資料」也會一併刪除；重要影片請先下載保存。僅保留最近 5 次測驗錄影。新錄影回放會同步顯示次數；舊錄影未保存時間軸則無法同步。
+            錄影保留在本機瀏覽器（IndexedDB），不會上傳。清除瀏覽器「網站資料」也會一併刪除；重要影片請先下載保存。僅保留最近 5 次測驗錄影。新錄影回放會同步次數與語音字幕（自「開始」起）；舊錄影未保存時間軸或字幕軸則僅能播放影片。
           </p>
           <p class="status saved-recordings-idb-notice hidden" data-role="idb-notice"></p>
           <div class="saved-recordings-list" data-role="list"></div>
@@ -114,6 +114,7 @@
                 <div class="exam-foot-marker exam-foot-marker-screen-left" data-role="marker-screen-left"></div>
                 <div class="exam-foot-marker exam-foot-marker-screen-right" data-role="marker-screen-right"></div>
               </div>
+              <p class="exam-voice-subtitle replay-voice-subtitle hidden" data-role="replay-subtitle" aria-live="polite"></p>
               <p class="exam-replay-timeline-notice hidden" data-role="no-timeline"></p>
             </div>
           </div>
@@ -143,6 +144,7 @@
               <span class="exam-live-top-sep" aria-hidden="true">｜</span>
               <span id="examTopLeftCount">左腳 0</span>
             </div>
+            <p id="examVoiceSubtitle" class="exam-voice-subtitle hidden" aria-live="polite"></p>
             <div id="examFootMarkers" class="exam-foot-markers hidden" aria-hidden="true">
               <div class="exam-foot-marker exam-foot-marker-screen-left" id="examFootMarkerScreenLeft" data-role="marker-screen-left"></div>
               <div class="exam-foot-marker exam-foot-marker-screen-right" id="examFootMarkerScreenRight" data-role="marker-screen-right"></div>
@@ -184,7 +186,9 @@
           <h2>測驗結果</h2>
           <p>右腳（計分）：<strong id="examResultRight">0</strong></p>
           <p>左腳（參考）：<strong id="examResultLeft">0</strong></p>
-          <p class="muted exam-recording-note">錄影自倒數「開始」後起算（不含就定位與開場倒數），便於對照計數起點。新錄影回放會同步顯示次數。</p>
+          <p class="muted exam-recording-note">
+            錄影自倒數「開始」後起算（不含就定位與開場 5–1 倒數），便於對照計數起點。即時測驗畫面會完整顯示「定位完成」至「開始」字幕；錄影回放字幕自「開始」（時間 0）起，與語音報數／最後五秒／結果句同步。新錄影會一併保存字幕時間軸。
+          </p>
           <div class="video-wrap exam-replay-wrap hidden" id="examRecordingSection">
             <video id="examReplayVideo" controls playsinline></video>
             <div class="exam-replay-overlay" data-replay-overlay aria-hidden="true">
@@ -197,6 +201,7 @@
                 <div class="exam-foot-marker exam-foot-marker-screen-left" data-role="marker-screen-left"></div>
                 <div class="exam-foot-marker exam-foot-marker-screen-right" data-role="marker-screen-right"></div>
               </div>
+              <p class="exam-voice-subtitle replay-voice-subtitle hidden" data-role="replay-subtitle" aria-live="polite"></p>
               <p class="exam-replay-timeline-notice hidden" data-role="no-timeline"></p>
             </div>
           </div>
@@ -215,7 +220,7 @@
         <div class="card saved-recordings-card" id="savedRecordingsCardExam">
           <h2>本機保留錄影</h2>
           <p class="muted saved-recordings-note">
-            錄影保留在本機瀏覽器（IndexedDB），不會上傳。清除瀏覽器「網站資料」也會一併刪除；重要影片請先下載保存。僅保留最近 5 次測驗錄影。新錄影回放會同步顯示次數；舊錄影未保存時間軸則無法同步。
+            錄影保留在本機瀏覽器（IndexedDB），不會上傳。清除瀏覽器「網站資料」也會一併刪除；重要影片請先下載保存。僅保留最近 5 次測驗錄影。新錄影回放會同步次數與語音字幕（自「開始」起）；舊錄影未保存時間軸或字幕軸則僅能播放影片。
           </p>
           <p class="status saved-recordings-idb-notice hidden" data-role="idb-notice"></p>
           <div class="saved-recordings-list" data-role="list"></div>
@@ -231,6 +236,7 @@
                 <div class="exam-foot-marker exam-foot-marker-screen-left" data-role="marker-screen-left"></div>
                 <div class="exam-foot-marker exam-foot-marker-screen-right" data-role="marker-screen-right"></div>
               </div>
+              <p class="exam-voice-subtitle replay-voice-subtitle hidden" data-role="replay-subtitle" aria-live="polite"></p>
               <p class="exam-replay-timeline-notice hidden" data-role="no-timeline"></p>
             </div>
           </div>
@@ -244,7 +250,7 @@
         <div class="card">
           <h2>上傳影片分析</h2>
           <p class="muted">
-            影片僅在本機分析，不會上傳。<strong>預設分析整支影片</strong>（與 Muse Space 一致）；可選分析起點，並可勾選「限制為所選測驗秒數」。手機錄影備援仍只算錄影開始後的前 N 秒測驗時間。
+            影片僅在本機分析，不會上傳。<strong>預設分析整支影片</strong>（與 Muse Space 一致）；可選分析起點，並可勾選「限制為所選測驗秒數」。手機錄影備援仍只算錄影開始後的前 N 秒測驗時間。分析預覽的語音字幕為<strong>依測驗窗推算</strong>（以分析起點為「開始」），與即時測驗錄影之完整開場倒數不同。
           </p>
           <label for="videoFile">選擇 mp4 / mov / webm</label>
           <input type="file" id="videoFile" accept="video/mp4,video/quicktime,video/webm,video/*" />
@@ -281,6 +287,7 @@
                 <div class="exam-foot-marker exam-foot-marker-screen-left" data-role="marker-screen-left"></div>
                 <div class="exam-foot-marker exam-foot-marker-screen-right" data-role="marker-screen-right"></div>
               </div>
+              <p class="exam-voice-subtitle replay-voice-subtitle hidden" data-role="replay-subtitle" aria-live="polite"></p>
               <p class="exam-replay-timeline-notice hidden" data-role="no-timeline"></p>
             </div>
           </div>
@@ -348,7 +355,7 @@
             <li>上傳影片預設分析整支；可勾選限制測驗秒數。手機錄影備援仍只算前 N 秒。</li>
             <li>影片分析可調方向；自動偵測若「不旋轉」站正分數 ≥ 0.55 則鎖定不旋轉。</li>
             <li>人工檢驗可修正事件並匯出 JSON/CSV 診斷（不含影片與姓名）。</li>
-            <li>測驗保留錄影回放會依時間軸同步顯示右／左腳累積次數；舊版未保存時間軸的錄影僅能播放影片。</li>
+            <li>測驗與回放／分析預覽會在影片上方同步語音字幕；錄影字幕自「開始」起（不含就定位與開場倒數），即時測驗畫面則含完整開場。舊版未保存時間軸或字幕軸的錄影僅能播放影片。</li>
           </ul>
         </div>
       </section>
@@ -360,6 +367,6 @@
       <button type="button" data-panel="help">使用說明</button>
     </nav>
 
-    <script type="module" src="app.js?v=20261226-17"></script>
+    <script type="module" src="app.js?v=20261226-18"></script>
   </body>
 </html>

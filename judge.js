@@ -610,6 +610,177 @@ export function recordingHasSavedTimeline(timeline) {
   return Array.isArray(timeline);
 }
 
+/** 是否已保存語音字幕時間軸（[]＝已保存但無句；null/undefined＝舊版未保存） */
+export function recordingHasSavedSubtitles(subtitles) {
+  return Array.isArray(subtitles);
+}
+
+const ZH_DIGITS = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+
+/** 0–999 阿拉伯數字轉中文讀法（與語音播報一致） */
+export function numberToZh(n) {
+  if (!Number.isFinite(n) || n < 0 || n > 999) return String(n);
+  if (n === 0) return '零';
+  if (n < 10) return ZH_DIGITS[n];
+  if (n < 20) return n === 10 ? '十' : `十${ZH_DIGITS[n % 10]}`;
+  if (n < 100) {
+    const tens = Math.floor(n / 10);
+    const ones = n % 10;
+    return `${ZH_DIGITS[tens]}十${ones ? ZH_DIGITS[ones] : ''}`;
+  }
+  const hundreds = Math.floor(n / 100);
+  const rest = n % 100;
+  const head = `${ZH_DIGITS[hundreds]}百`;
+  if (rest === 0) return head;
+  if (rest < 10) return `${head}零${ZH_DIGITS[rest]}`;
+  if (rest < 20) {
+    return rest === 10 ? `${head}一十` : `${head}一十${ZH_DIGITS[rest % 10]}`;
+  }
+  const tens = Math.floor(rest / 10);
+  const ones = rest % 10;
+  return `${head}${ZH_DIGITS[tens]}十${ones ? ZH_DIGITS[ones] : ''}`;
+}
+
+/** 測驗結束語音／字幕結果句 */
+export function examResultAnnounceText(durationSec, rightCount) {
+  const rightZh = numberToZh(rightCount);
+  if (durationSec === 30) return `三十秒跑步跳，右腳${rightZh}下`;
+  if (durationSec === 60) return `一分鐘跑步跳，右腳${rightZh}下`;
+  if (durationSec === 120) return `兩分鐘跑步跳，右腳${rightZh}下`;
+  return `${numberToZh(durationSec)}秒跑步跳，右腳${rightZh}下`;
+}
+
+const END_COUNTDOWN_ZH = { 5: '五', 4: '四', 3: '三', 2: '二', 1: '一' };
+
+export const SUBTITLE_DEFAULT_HOLD_SEC = 1.2;
+export const SUBTITLE_RESULT_HOLD_SEC = 3;
+
+/**
+ * 就定位後開場倒數（不含錄影時間軸；錄影 0 秒＝「開始」）。
+ * 時間為自「定位完成」語音起算之秒數。
+ */
+export function buildPreCountdownSubtitleTimeline() {
+  return [
+    { time: 0, text: '定位完成' },
+    { time: 1, text: '五' },
+    { time: 2, text: '四' },
+    { time: 3, text: '三' },
+    { time: 4, text: '二' },
+    { time: 5, text: '一' },
+    { time: 6, text: '開始' },
+  ];
+}
+
+/**
+ * 錄影／測驗窗字幕時間軸（time 0＝「開始」，不含就定位與 5–1 倒數）。
+ * @param {object} opts
+ * @param {number} opts.durationSec 測驗設定秒數
+ * @param {object[]} [opts.events] 判定事件（時間相對於「開始」）
+ * @param {number} [opts.rightCount] 右腳成功數（省略則由 events 計算）
+ * @param {number} [opts.elapsedSec] 實際計數結束秒數（提早結束時小於 durationSec）
+ */
+export function buildRecordingSubtitleTimeline({
+  durationSec,
+  events,
+  rightCount,
+  elapsedSec,
+}) {
+  const dur = Math.max(0, Number(durationSec) || 0);
+  const windowSec =
+    elapsedSec != null && Number.isFinite(elapsedSec)
+      ? Math.min(dur, Math.max(0, elapsedSec))
+      : dur;
+  const sorted = [...(events || [])].sort((a, b) => a.time - b.time || 0);
+  let right = 0;
+  const entries = [{ time: 0, text: '開始' }];
+  for (const ev of sorted) {
+    if (ev.judgment !== JUDGE.SUCCESS || ev.foot !== 'right') continue;
+    right += 1;
+    if (right % 5 === 0) {
+      entries.push({ time: ev.time, text: numberToZh(right) });
+    }
+  }
+  const rc =
+    rightCount != null && Number.isFinite(rightCount) ? rightCount : right;
+
+  if (windowSec >= dur - 5 + 0.05) {
+    for (let k = 5; k >= 1; k--) {
+      const t = dur - k;
+      if (t <= windowSec + 0.001) {
+        entries.push({ time: t, text: END_COUNTDOWN_ZH[k] });
+      }
+    }
+  }
+
+  const stopAt = windowSec >= dur - 0.001 ? dur : windowSec;
+  entries.push({ time: stopAt, text: '停' });
+  entries.push({
+    time: stopAt + 0.001,
+    text: examResultAnnounceText(dur, rc),
+    kind: 'result',
+    dur: SUBTITLE_RESULT_HOLD_SEC,
+  });
+  entries.sort((a, b) => a.time - b.time || 0);
+  return entries;
+}
+
+/** 上傳分析：依測驗窗由事件推算字幕（同 buildRecordingSubtitleTimeline） */
+export function buildInferredExamSubtitleTimeline(opts) {
+  return buildRecordingSubtitleTimeline(opts);
+}
+
+/**
+ * 依時間軸與 currentTime 推算目前應顯示的字幕（可 seek、可暫停重算）。
+ * @returns {string|null}
+ */
+export function subtitleAtTime(
+  entries,
+  currentTimeSec,
+  {
+    defaultHoldSec = SUBTITLE_DEFAULT_HOLD_SEC,
+    resultHoldSec = SUBTITLE_RESULT_HOLD_SEC,
+  } = {}
+) {
+  if (!entries?.length) return null;
+  const rawT = Number(currentTimeSec);
+  if (!Number.isFinite(rawT) || rawT < 0) return null;
+  const t = rawT;
+  const sorted = [...entries].sort((a, b) => a.time - b.time || 0);
+  let active = null;
+  let activeIdx = -1;
+  for (let i = 0; i < sorted.length; i++) {
+    if (sorted[i].time > t) break;
+    active = sorted[i];
+    activeIdx = i;
+  }
+  if (!active) return null;
+  const next = activeIdx >= 0 ? sorted[activeIdx + 1] : null;
+  const isResult =
+    active.kind === 'result' ||
+    (typeof active.text === 'string' && active.text.includes('跑步跳'));
+  const hold = active.dur ?? (isResult ? resultHoldSec : defaultHoldSec);
+  const maxEnd = active.time + hold;
+  const end = next ? Math.min(maxEnd, next.time) : maxEnd;
+  if (t >= end) return null;
+  return active.text;
+}
+
+/** 合併開場倒數（牆鐘）與錄影時間軸（偏移 preRollSec，通常為 6）供完整回放展示 */
+export function buildFullReplaySubtitleTimeline(preRollSec, recordingEntries) {
+  const pre = buildPreCountdownSubtitleTimeline();
+  const offset = Math.max(0, Number(preRollSec) || 6);
+  const tail = (recordingEntries || []).map((e) => ({
+    ...e,
+    time: offset + e.time,
+  }));
+  return [...pre, ...tail].sort((a, b) => a.time - b.time || 0);
+}
+
+/** @deprecated 請用 buildRecordingSubtitleTimeline / buildPreCountdownSubtitleTimeline */
+export function buildSubtitleTimeline(opts) {
+  return buildRecordingSubtitleTimeline(opts);
+}
+
 /** 錄影時間軸：僅保留回放同步所需欄位 */
 export function slimTimelineEvents(events) {
   if (!events?.length) return [];

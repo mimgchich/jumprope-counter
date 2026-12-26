@@ -9,7 +9,14 @@ import {
   recordingHasSavedTimeline,
   computeReplayOverlayFromEvents,
   markerDomSlotForAnatomicalFoot,
-} from './judge.js?v=20261226-17';
+  numberToZh,
+  examResultAnnounceText,
+  buildPreCountdownSubtitleTimeline,
+  buildRecordingSubtitleTimeline,
+  buildInferredExamSubtitleTimeline,
+  subtitleAtTime,
+  recordingHasSavedSubtitles,
+} from './judge.js?v=20261226-18';
 
 const STORAGE_SENS = 'jumprope-sensitivity-v1';
 const STORAGE_RECORDS = 'jumprope-records-v1';
@@ -22,6 +29,8 @@ const RECORDING_IDB_UNAVAILABLE_MSG =
   '此瀏覽器無法使用 IndexedDB 保留錄影，僅能在本次工作階段回放；計數結果不受影響。';
 const REPLAY_NO_TIMELINE_MSG =
   '此錄影為舊版，未保存次數時間軸，無法同步顯示次數。';
+const REPLAY_NO_SUBTITLES_MSG =
+  '此錄影未保存語音字幕時間軸，無法同步字幕（次數回放不受影響）。';
 
 let recordingDbPromise = null;
 const recordingStorage = {
@@ -177,7 +186,9 @@ const state = {
   examRecordingUrl: null,
   examRecordingMime: null,
   examRecordingTimeline: null,
+  examRecordingSubtitles: null,
   examRecordingCameraFacing: null,
+  lastAnalyzeMediaStartAt: 0,
   recordingError: null,
   examRunning: false,
   landmarkBuffer: [],
@@ -349,40 +360,6 @@ function beep(freq = 880, duration = 0.12) {
     }, duration * 1000);
   } catch {
   }
-}
-
-const ZH_DIGITS = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
-
-/** 0–999 阿拉伯數字轉中文讀法（如三十、三十一、一百零五） */
-function numberToZh(n) {
-  if (!Number.isFinite(n) || n < 0 || n > 999) return String(n);
-  if (n === 0) return '零';
-  if (n < 10) return ZH_DIGITS[n];
-  if (n < 20) return n === 10 ? '十' : `十${ZH_DIGITS[n % 10]}`;
-  if (n < 100) {
-    const tens = Math.floor(n / 10);
-    const ones = n % 10;
-    return `${ZH_DIGITS[tens]}十${ones ? ZH_DIGITS[ones] : ''}`;
-  }
-  const hundreds = Math.floor(n / 100);
-  const rest = n % 100;
-  const head = `${ZH_DIGITS[hundreds]}百`;
-  if (rest === 0) return head;
-  if (rest < 10) return `${head}零${ZH_DIGITS[rest]}`;
-  if (rest < 20) {
-    return rest === 10 ? `${head}一十` : `${head}一十${ZH_DIGITS[rest % 10]}`;
-  }
-  const tens = Math.floor(rest / 10);
-  const ones = rest % 10;
-  return `${head}${ZH_DIGITS[tens]}十${ones ? ZH_DIGITS[ones] : ''}`;
-}
-
-function examResultAnnounceText(durationSec, rightCount) {
-  const rightZh = numberToZh(rightCount);
-  if (durationSec === 30) return `三十秒跑步跳，右腳${rightZh}下`;
-  if (durationSec === 60) return `一分鐘跑步跳，右腳${rightZh}下`;
-  if (durationSec === 120) return `兩分鐘跑步跳，右腳${rightZh}下`;
-  return `${numberToZh(durationSec)}秒跑步跳，右腳${rightZh}下`;
 }
 
 const PRE_COUNTDOWN_DIGITS = ['5', '4', '3', '2', '1'];
@@ -693,6 +670,9 @@ function newExamSession() {
     finalizing: false,
     positionTimeoutId: null,
     lastOverlayEventIndex: -1,
+    preCountdownAnchorMs: null,
+    countingAnchorMs: null,
+    liveSubtitleEntries: null,
   };
   return examSession;
 }
@@ -726,15 +706,74 @@ function resetExamFlowUi() {
   $('leftCountDisplay').textContent = '0';
   $('lastJudgeDisplay').textContent = '—';
   resetExamPreviewOverlays();
+  setLiveExamSubtitle(null);
   const manualBtn = $('btnManualStartCountdown');
   manualBtn?.classList.add('hidden');
   manualBtn?.classList.remove('visible-timeout');
   syncExamActionButtons();
 }
 
+function setLiveExamSubtitle(text, { hint = false } = {}) {
+  const el = $('examVoiceSubtitle');
+  if (!el) return;
+  el.classList.toggle('subtitle-hint', hint);
+  if (text) {
+    el.textContent = text;
+    el.classList.remove('hidden');
+  } else {
+    el.textContent = '';
+    el.classList.add('hidden');
+  }
+}
+
+function updateLiveExamSubtitleFromClock() {
+  if (!examSession || examSession.cancelled) {
+    setLiveExamSubtitle(null);
+    return;
+  }
+  if (examPhase === EXAM_PHASE.PRE_COUNTDOWN && examSession.preCountdownAnchorMs != null) {
+    const t = (performance.now() - examSession.preCountdownAnchorMs) / 1000;
+    setLiveExamSubtitle(subtitleAtTime(buildPreCountdownSubtitleTimeline(), t));
+    return;
+  }
+  if (
+    (examPhase === EXAM_PHASE.COUNTING || examSession.finalizing) &&
+    examSession.countingAnchorMs != null &&
+    examSession.liveSubtitleEntries?.length
+  ) {
+    const t = (performance.now() - examSession.countingAnchorMs) / 1000;
+    setLiveExamSubtitle(subtitleAtTime(examSession.liveSubtitleEntries, t));
+    return;
+  }
+  if (examPhase === EXAM_PHASE.POSITIONING) {
+    setLiveExamSubtitle(null);
+  }
+}
+
+function refreshExamLiveSubtitleEntries(elapsedSec) {
+  if (!examSession) return;
+  const filtered = state.landmarkBuffer.filter((f) => f.t <= state.durationSec);
+  const partial = analyzeBufferWithoutState(filtered, {
+    testStartTime: 0,
+    windowEndSec: state.durationSec,
+  });
+  examSession.liveSubtitleEntries = buildRecordingSubtitleTimeline({
+    durationSec: state.durationSec,
+    events: partial.events,
+    rightCount: partial.rightSuccessCount,
+    elapsedSec,
+  });
+}
+
+function countingElapsedFromBuffer(buffer) {
+  if (!buffer?.length) return 0;
+  return Math.max(...buffer.map((f) => f.t));
+}
+
 function resetExamPreviewOverlays() {
   const top = $('examLiveTopCounts');
   top?.classList.add('hidden');
+  setLiveExamSubtitle(null);
   const topRight = $('examTopRightCount');
   const topLeft = $('examTopLeftCount');
   if (topRight) topRight.textContent = '右腳 0';
@@ -786,6 +825,20 @@ function resetReplayOverlayDom(video) {
     notice.textContent = '';
     notice.classList.add('hidden');
   }
+  applyReplaySubtitleToDom(overlay, null);
+}
+
+function applyReplaySubtitleToDom(overlay, text, { hint = false } = {}) {
+  const el = overlay?.querySelector('[data-role="replay-subtitle"]');
+  if (!el) return;
+  el.classList.toggle('subtitle-hint', hint);
+  if (text) {
+    el.textContent = text;
+    el.classList.remove('hidden');
+  } else {
+    el.textContent = '';
+    el.classList.add('hidden');
+  }
 }
 
 function detachReplayTimelineSync(video) {
@@ -834,16 +887,25 @@ function applyReplayOverlayToDom(overlay, overlayState, cameraFacing) {
   }
 }
 
-function attachReplayTimelineSync(video, { timeline, cameraFacing, hasTimeline }) {
+function attachReplayTimelineSync(
+  video,
+  { timeline, subtitles, cameraFacing, hasTimeline, hasSubtitles, mediaStartAt = 0 }
+) {
   if (!video) return;
   detachReplayTimelineSync(video);
   const overlay = replayOverlayRootForVideo(video);
   if (!overlay) return;
 
   const notice = overlay.querySelector('[data-role="no-timeline"]');
+  const startAt = Math.max(0, Number(mediaStartAt) || 0);
+  const savedSubtitles = Array.isArray(subtitles) ? subtitles : null;
+  const subtitlesOk =
+    hasSubtitles === true || recordingHasSavedSubtitles(subtitles);
+
   if (!hasTimeline) {
     overlay.querySelector('[data-role="replay-top"]')?.classList.add('hidden');
     overlay.querySelector('[data-role="replay-foot-markers"]')?.classList.add('hidden');
+    applyReplaySubtitleToDom(overlay, null);
     if (notice) {
       notice.textContent = REPLAY_NO_TIMELINE_MSG;
       notice.classList.remove('hidden');
@@ -864,8 +926,14 @@ function attachReplayTimelineSync(video, { timeline, cameraFacing, hasTimeline }
   const savedTimeline = Array.isArray(timeline) ? timeline : [];
 
   const update = () => {
-    const stateUi = computeReplayOverlayFromEvents(savedTimeline, video.currentTime);
+    const rel = Math.max(0, video.currentTime - startAt);
+    const stateUi = computeReplayOverlayFromEvents(savedTimeline, rel);
     applyReplayOverlayToDom(overlay, stateUi, facing);
+    if (subtitlesOk && savedSubtitles) {
+      applyReplaySubtitleToDom(overlay, subtitleAtTime(savedSubtitles, rel));
+    } else {
+      applyReplaySubtitleToDom(overlay, REPLAY_NO_SUBTITLES_MSG, { hint: true });
+    }
   };
 
   const handlers = [
@@ -879,7 +947,11 @@ function attachReplayTimelineSync(video, { timeline, cameraFacing, hasTimeline }
   for (const [evt, fn] of handlers) {
     video.addEventListener(evt, fn);
   }
-  replaySyncByVideo.set(video, { handlers, timeline: savedTimeline, cameraFacing: facing });
+  replaySyncByVideo.set(video, {
+    handlers,
+    timeline: savedTimeline,
+    cameraFacing: facing,
+  });
   update();
 }
 
@@ -1193,6 +1265,7 @@ function startExamPreviewLoop() {
       examPreviewRaf = null;
       return;
     }
+    updateLiveExamSubtitleFromClock();
     const { cw, ch } = syncExamCanvasSize(canvas);
     const layout = getExamContainLayout(video, cw, ch);
     let landmarks = null;
@@ -1224,6 +1297,10 @@ function startExamPreviewLoop() {
                   announceLiveRightCount(hudResult.rightSuccessCount);
                 }
                 updateExamHud(hudResult);
+                refreshExamLiveSubtitleEntries(
+                  Math.min(state.durationSec, countingElapsedFromBuffer(state.landmarkBuffer))
+                );
+                updateLiveExamSubtitleFromClock();
               }
             }
           }
@@ -1435,6 +1512,14 @@ async function saveExamRecordingToIdb(blob, result) {
     leftCount: result.leftReferenceCount,
     cameraFacing: state.cameraFacing,
     timeline: slimTimelineEvents(result.events),
+    subtitles: buildRecordingSubtitleTimeline({
+      durationSec: state.durationSec,
+      events: result.events,
+      rightCount: result.rightSuccessCount,
+      elapsedSec: countingElapsedFromBuffer(
+        state.landmarkBuffer.filter((f) => f.t <= state.durationSec)
+      ),
+    }),
     mime,
     filename: formatExamRecordingFilename(
       state.durationSec,
@@ -1610,8 +1695,10 @@ async function playSavedRecording(id, cardEl) {
   const timeline = Array.isArray(row.timeline) ? row.timeline : null;
   attachReplayTimelineSync(video, {
     timeline,
+    subtitles: row.subtitles,
     cameraFacing: row.cameraFacing || meta.cameraFacing || 'environment',
     hasTimeline: recordingHasSavedTimeline(row.timeline),
+    hasSubtitles: recordingHasSavedSubtitles(row.subtitles),
   });
   video.play().catch(() => {});
 }
@@ -1689,6 +1776,7 @@ function releaseExamRecording() {
   state.examRecordingBlob = null;
   state.examRecordingMime = null;
   state.examRecordingTimeline = null;
+  state.examRecordingSubtitles = null;
   state.examRecordingCameraFacing = null;
   state.recordingError = null;
   state.recorderChunks = [];
@@ -1789,9 +1877,11 @@ function updateExamRecordingUi(result) {
     replay.src = state.examRecordingUrl;
     attachReplayTimelineSync(replay, {
       timeline: state.examRecordingTimeline,
+      subtitles: state.examRecordingSubtitles,
       cameraFacing:
         state.examRecordingCameraFacing || state.cameraFacing || 'environment',
       hasTimeline: recordingHasSavedTimeline(state.examRecordingTimeline),
+      hasSubtitles: recordingHasSavedSubtitles(state.examRecordingSubtitles),
     });
     dl.classList.remove('hidden');
     dl.dataset.filename = formatExamRecordingFilename(
@@ -1928,8 +2018,9 @@ const ANALYZE_OVERLAY_RECOMPUTE_EVERY_SAMPLES = 15;
 const ANALYZE_OVERLAY_RECOMPUTE_EVERY_MEDIA_SEC = 0.5;
 const ANALYZE_PLAYBACK_CAMERA_FACING = 'environment';
 
-function createAnalyzeIncrementalOverlayUpdater(video, { startAt, limitToTestWindow }) {
+function createAnalyzeIncrementalOverlayUpdater(video, { startAt, limitToTestWindow, durationSec }) {
   let cachedTimeline = [];
+  let cachedSubtitles = [];
   let lastRecomputeAtSample = 0;
   let lastRecomputeMediaT = -Infinity;
 
@@ -1942,20 +2033,37 @@ function createAnalyzeIncrementalOverlayUpdater(video, { startAt, limitToTestWin
     root.querySelector('[data-role="replay-foot-markers"]')?.classList.remove('hidden');
     const stateUi = computeReplayOverlayFromEvents(cachedTimeline, relTimeSec);
     applyReplayOverlayToDom(root, stateUi, ANALYZE_PLAYBACK_CAMERA_FACING);
+    applyReplaySubtitleToDom(root, subtitleAtTime(cachedSubtitles, relTimeSec));
   };
 
   const recomputeTimeline = (buffer) => {
     if (!buffer?.length) {
       cachedTimeline = [];
+      cachedSubtitles = buildInferredExamSubtitleTimeline({
+        durationSec,
+        events: [],
+        rightCount: 0,
+      });
       return;
     }
     const partial = analyzeBufferWithoutState(buffer, { limitToTestWindow });
     cachedTimeline = slimTimelineEvents(partial.events);
+    cachedSubtitles = buildInferredExamSubtitleTimeline({
+      durationSec,
+      events: partial.events,
+      rightCount: partial.rightSuccessCount,
+      elapsedSec: countingElapsedFromBuffer(buffer),
+    });
   };
 
   return {
     reset() {
       cachedTimeline = [];
+      cachedSubtitles = buildInferredExamSubtitleTimeline({
+        durationSec,
+        events: [],
+        rightCount: 0,
+      });
       lastRecomputeAtSample = 0;
       lastRecomputeMediaT = -Infinity;
       const root = overlay();
@@ -1981,11 +2089,21 @@ function createAnalyzeIncrementalOverlayUpdater(video, { startAt, limitToTestWin
     },
     applyFinal(events) {
       cachedTimeline = slimTimelineEvents(events);
+      const scores = countScoreFromEvents(events);
       const lastT =
         cachedTimeline.length > 0
           ? cachedTimeline[cachedTimeline.length - 1].time
           : 0;
+      cachedSubtitles = buildInferredExamSubtitleTimeline({
+        durationSec,
+        events,
+        rightCount: scores.rightSuccessCount,
+        elapsedSec: lastT,
+      });
       showZero(lastT + 0.001);
+    },
+    getSubtitles() {
+      return cachedSubtitles;
     },
   };
 }
@@ -1996,9 +2114,18 @@ function prepareAnalyzeVideoForNewRun(video) {
   video.removeAttribute('controls');
 }
 
-function finishAnalyzeVideoWithReplaySync(video, events) {
+function finishAnalyzeVideoWithReplaySync(video, events, { subtitles, mediaStartAt = 0 } = {}) {
   const timeline = slimTimelineEvents(events);
+  const scores = countScoreFromEvents(events);
   const lastT = timeline.length ? timeline[timeline.length - 1].time : 0;
+  const subtitleTrack =
+    subtitles ??
+    buildInferredExamSubtitleTimeline({
+      durationSec: state.durationSec,
+      events,
+      rightCount: scores.rightSuccessCount,
+      elapsedSec: lastT,
+    });
   const overlay = replayOverlayRootForVideo(video);
   if (overlay) {
     applyReplayOverlayToDom(
@@ -2006,13 +2133,20 @@ function finishAnalyzeVideoWithReplaySync(video, events) {
       computeReplayOverlayFromEvents(timeline, lastT + 0.001),
       ANALYZE_PLAYBACK_CAMERA_FACING
     );
+    applyReplaySubtitleToDom(
+      overlay,
+      subtitleAtTime(subtitleTrack, lastT + 0.001)
+    );
   }
   video.controls = true;
   video.setAttribute('controls', '');
   attachReplayTimelineSync(video, {
     timeline,
+    subtitles: subtitleTrack,
     cameraFacing: ANALYZE_PLAYBACK_CAMERA_FACING,
     hasTimeline: true,
+    hasSubtitles: true,
+    mediaStartAt,
   });
 }
 
@@ -2111,7 +2245,9 @@ function startPreCountdownSequence() {
   manualBtn?.classList.remove('visible-timeout');
   syncExamActionButtons();
   setExamPhaseOverlay('準備倒數');
+  examSession.preCountdownAnchorMs = performance.now();
   setCountdownScreenText('定位完成');
+  setLiveExamSubtitle('定位完成');
   speakZhTw('定位完成', { session: examSession });
   let tick = 0;
   registerExamInterval(() => {
@@ -2143,6 +2279,12 @@ function beginCountingPhase() {
   examSession.lastHudRightCount = 0;
   examSession.lastAnnouncedLiveMilestone = 0;
   examSession.lastOverlayEventIndex = -1;
+  examSession.countingAnchorMs = performance.now();
+  examSession.liveSubtitleEntries = buildRecordingSubtitleTimeline({
+    durationSec: state.durationSec,
+    events: [],
+    rightCount: 0,
+  });
   clearLiveCountSpeech();
   showExamPreviewOverlaysForCounting();
   setExamPhaseOverlay('');
@@ -2217,6 +2359,16 @@ function prepareExamCountingStop() {
 function speakExamResultAndFinalize(mode) {
   const filtered = state.landmarkBuffer.filter((f) => f.t <= state.durationSec);
   const result = runAnalysisOnBuffer(filtered, { testStartTime: 0, windowEndSec: state.durationSec });
+  const elapsed = countingElapsedFromBuffer(filtered);
+  if (examSession) {
+    examSession.liveSubtitleEntries = buildRecordingSubtitleTimeline({
+      durationSec: state.durationSec,
+      events: result.events,
+      rightCount: result.rightSuccessCount,
+      elapsedSec: elapsed,
+    });
+    updateLiveExamSubtitleFromClock();
+  }
   updateExamHud(result);
   const resultText = examResultAnnounceText(state.durationSec, result.rightSuccessCount);
   speakZhTw(resultText, {
@@ -2310,7 +2462,15 @@ async function finalizeExamSession(mode = 'complete') {
   const blob = await stopExamRecording();
   const filtered = state.landmarkBuffer.filter((f) => f.t <= state.durationSec);
   const result = runAnalysisOnBuffer(filtered, { testStartTime: 0, windowEndSec: state.durationSec });
+  const filteredForSave = state.landmarkBuffer.filter((f) => f.t <= state.durationSec);
+  const elapsedSave = countingElapsedFromBuffer(filteredForSave);
   state.examRecordingTimeline = slimTimelineEvents(result.events);
+  state.examRecordingSubtitles = buildRecordingSubtitleTimeline({
+    durationSec: state.durationSec,
+    events: result.events,
+    rightCount: result.rightSuccessCount,
+    elapsedSec: elapsedSave,
+  });
   state.examRecordingCameraFacing = state.cameraFacing;
   updateExamHud(result);
   $('examResultRight').textContent = result.rightSuccessCount;
@@ -3045,9 +3205,11 @@ async function analyzeVideoFile({ captureBackup = false } = {}) {
       status.textContent = `階段：${methodLabel} · 取樣約 ${n}/${total} 格 · 成功格 ${success} · ${pct}%`;
     };
 
+    state.lastAnalyzeMediaStartAt = startAt;
     const overlayUpdater = createAnalyzeIncrementalOverlayUpdater(video, {
       startAt,
       limitToTestWindow: limitWindow,
+      durationSec: state.durationSec,
     });
     overlayUpdater.reset();
     const sampleHooks = {
@@ -3148,7 +3310,10 @@ async function analyzeVideoFile({ captureBackup = false } = {}) {
     } catch {
       /* 回放起點 seek 失敗仍允許從目前位置播放 */
     }
-    finishAnalyzeVideoWithReplaySync(video, result.events);
+    finishAnalyzeVideoWithReplaySync(video, result.events, {
+      subtitles: overlayUpdater.getSubtitles(),
+      mediaStartAt: startAt,
+    });
   } catch (e) {
     status.textContent = friendlyAnalyzeError(e);
     prepareAnalyzeVideoForNewRun(video);

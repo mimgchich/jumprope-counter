@@ -8,6 +8,12 @@ import {
   computeReplayOverlayFromEvents,
   markerDomSlotForAnatomicalFoot,
   recordingHasSavedTimeline,
+  recordingHasSavedSubtitles,
+  buildPreCountdownSubtitleTimeline,
+  buildRecordingSubtitleTimeline,
+  subtitleAtTime,
+  examResultAnnounceText,
+  numberToZh,
 } from './judge.js';
 
 function assert(cond, msg) {
@@ -544,6 +550,100 @@ function testMarkerDomSlotFrontRear() {
   console.log('OK 腳邊標記左右槽位（前／後鏡頭語意）');
 }
 
+function testSubtitleBeforeRecordingStart() {
+  const entries = buildRecordingSubtitleTimeline({
+    durationSec: 30,
+    events: [],
+    rightCount: 0,
+  });
+  assert(subtitleAtTime(entries, -0.01) === null, '時間軸前應無字幕');
+  assert(subtitleAtTime(entries, 0) === '開始', '0 秒應為開始');
+  console.log('OK 字幕：錄影開始前無句、0 秒為開始');
+}
+
+function testPreCountdownSubtitleSequence() {
+  const pre = buildPreCountdownSubtitleTimeline();
+  assert(subtitleAtTime(pre, 0) === '定位完成', '定位完成');
+  assert(subtitleAtTime(pre, 1) === '五', '五');
+  assert(subtitleAtTime(pre, 5) === '一', '一');
+  assert(subtitleAtTime(pre, 6) === '開始', '開始');
+  console.log('OK 字幕：定位完成與倒數逐句');
+}
+
+function testSubtitleLiveCountMilestones() {
+  const events = [
+    { time: 0.5, foot: 'right', judgment: JUDGE.SUCCESS },
+    { time: 1.0, foot: 'left', judgment: JUDGE.SUCCESS },
+    { time: 1.5, foot: 'right', judgment: JUDGE.SUCCESS },
+    { time: 2.0, foot: 'left', judgment: JUDGE.SUCCESS },
+    { time: 2.5, foot: 'right', judgment: JUDGE.SUCCESS },
+    { time: 3.0, foot: 'left', judgment: JUDGE.SUCCESS },
+    { time: 3.5, foot: 'right', judgment: JUDGE.SUCCESS },
+    { time: 4.0, foot: 'left', judgment: JUDGE.SUCCESS },
+    { time: 4.5, foot: 'right', judgment: JUDGE.SUCCESS },
+  ];
+  const entries = buildRecordingSubtitleTimeline({
+    durationSec: 30,
+    events,
+    rightCount: 5,
+  });
+  assert(subtitleAtTime(entries, 4.5) === '五', '第五下應報五');
+  console.log('OK 字幕：每五下報數');
+}
+
+function testSubtitleEndCountdownAndStopResult() {
+  const entries = buildRecordingSubtitleTimeline({
+    durationSec: 10,
+    events: [],
+    rightCount: 0,
+  });
+  assert(subtitleAtTime(entries, 5) === '五', '最後五秒：五');
+  assert(subtitleAtTime(entries, 9) === '一', '最後五秒：一');
+  assert(subtitleAtTime(entries, 10) === '停', '結束：停');
+  const resultText = examResultAnnounceText(10, 0);
+  assert(resultText.includes('十秒'), '結果句秒數');
+  assert(subtitleAtTime(entries, 10.001) === resultText, '結果句緊接停');
+  console.log('OK 字幕：最後五秒、停、結果句');
+}
+
+function testSubtitleSeekBackward() {
+  const events = [
+    { time: 1, foot: 'right', judgment: JUDGE.SUCCESS },
+    { time: 2, foot: 'right', judgment: JUDGE.SUCCESS },
+    { time: 3, foot: 'right', judgment: JUDGE.SUCCESS },
+    { time: 4, foot: 'right', judgment: JUDGE.SUCCESS },
+    { time: 5, foot: 'right', judgment: JUDGE.SUCCESS },
+  ];
+  const entries = buildRecordingSubtitleTimeline({
+    durationSec: 30,
+    events,
+    rightCount: 5,
+  });
+  assert(subtitleAtTime(entries, 5) === '五', '進度 5 秒為報數五');
+  assert(subtitleAtTime(entries, 2.8) !== '五', '往回 seek 尚未到第五下');
+  console.log('OK 字幕：seek 往回重算');
+}
+
+function testSubtitleEmptyTimeline() {
+  assert(subtitleAtTime([], 0) === null, '空時間軸');
+  assert(subtitleAtTime(null, 0) === null, 'null 時間軸');
+  console.log('OK 字幕：空時間軸');
+}
+
+function testRecordingHasSavedSubtitlesBoundary() {
+  assert(!recordingHasSavedSubtitles(null), 'null 舊錄影無字幕軸');
+  assert(!recordingHasSavedSubtitles(undefined), 'undefined 舊錄影無字幕軸');
+  assert(recordingHasSavedSubtitles([]), '空陣列為已保存');
+  assert(recordingHasSavedSubtitles([{ time: 0, text: '開始' }]), '有句即已保存');
+  console.log('OK 舊錄影無字幕時間軸邊界');
+}
+
+function testNumberToZhMatchesVoice() {
+  assert(numberToZh(30) === '三十', '三十');
+  assert(examResultAnnounceText(30, 12) === '三十秒跑步跳，右腳十二下', '結果句格式');
+  console.log('OK 字幕：中文數字與結果句');
+}
+
 function testFirstJumpCounts() {
   const frames = [];
   const dt = 1 / 30;
@@ -597,6 +697,14 @@ function run() {
   testAnalyzeInProgressOverlayAtTime();
   testReplayOverlayUnsortedAndBoundary();
   testMarkerDomSlotFrontRear();
+  testSubtitleBeforeRecordingStart();
+  testPreCountdownSubtitleSequence();
+  testSubtitleLiveCountMilestones();
+  testSubtitleEndCountdownAndStopResult();
+  testSubtitleSeekBackward();
+  testSubtitleEmptyTimeline();
+  testRecordingHasSavedSubtitlesBoundary();
+  testNumberToZhMatchesVoice();
   testFirstJumpCounts();
   if (process.exitCode === 1) {
     console.error('部分測試失敗');
