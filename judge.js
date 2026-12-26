@@ -802,6 +802,200 @@ export function buildSubtitleTimeline(opts) {
   return buildRecordingSubtitleTimeline(opts);
 }
 
+/** object-fit: contain 內容矩形（letterbox 對齊用） */
+export function getObjectContainLayout(containerW, containerH, contentW, contentH) {
+  const cw = Number(containerW) || 0;
+  const ch = Number(containerH) || 0;
+  const vw = Number(contentW) || 0;
+  const vh = Number(contentH) || 0;
+  if (!vw || !vh || !cw || !ch) {
+    return { dx: 0, dy: 0, dw: cw, dh: ch, scale: 1 };
+  }
+  const scale = Math.min(cw / vw, ch / vh);
+  const dw = vw * scale;
+  const dh = vh * scale;
+  return {
+    dx: (cw - dw) / 2,
+    dy: (ch - dh) / 2,
+    dw,
+    dh,
+    scale,
+  };
+}
+
+/** 預覽鏡像：僅翻轉顯示用 x，判定仍用原始座標 */
+export function mirrorNormX(x, mirrorX) {
+  const nx = Number(x) || 0;
+  return mirrorX ? 1 - nx : nx;
+}
+
+const FOOT_MARKER_OFFSET_NORM_Y = -0.045;
+
+/**
+ * 將影片正規化座標 (0–1) 換算為覆蓋層容器內的百分比定位（含 letterbox 與可選鏡像 x）。
+ */
+export function normLandmarkToContainPercent(
+  normX,
+  normY,
+  layout,
+  containerW,
+  containerH,
+  { mirrorX = false, offsetNormY = FOOT_MARKER_OFFSET_NORM_Y } = {}
+) {
+  const mx = mirrorNormX(normX, mirrorX);
+  const my = (Number(normY) || 0) + offsetNormY;
+  const px = layout.dx + mx * layout.dw;
+  const py = layout.dy + my * layout.dh;
+  const cw = Math.max(1, Number(containerW) || 1);
+  const ch = Math.max(1, Number(containerH) || 1);
+  return {
+    leftPct: (px / cw) * 100,
+    topPct: (py / ch) * 100,
+  };
+}
+
+/**
+ * 分析用旋轉畫布上的 landmark 正規化座標 → 原始影片正規化座標（與 drawFrameWithRotation 一致）。
+ */
+export function analysisLandmarkToVideoNorm(lm, rotationDeg, videoW, videoH) {
+  const r = ((Number(rotationDeg) || 0) % 360 + 360) % 360;
+  const nx = lm.x;
+  const ny = lm.y;
+  if (r === 0) return { x: nx, y: ny };
+  const vw = Number(videoW) || 1;
+  const vh = Number(videoH) || 1;
+  const cw = r === 90 || r === 270 ? vh : vw;
+  const ch = r === 90 || r === 270 ? vw : vh;
+  const px = nx * cw;
+  const py = ny * ch;
+  if (r === 90) {
+    return { x: py / vw, y: (vh - px) / vh };
+  }
+  if (r === 180) {
+    return { x: 1 - nx, y: 1 - ny };
+  }
+  if (r === 270) {
+    return { x: (vw - py) / vw, y: px / vh };
+  }
+  return { x: nx, y: ny };
+}
+
+function landmarkVisibility(p) {
+  return p?.visibility ?? p?.presence ?? 0;
+}
+
+function anklesFromLandmarks(landmarks, minConfidence = 0.35) {
+  const out = {};
+  if (!landmarks?.length) return out;
+  const l = landmarks[POSE.LEFT_ANKLE];
+  const r = landmarks[POSE.RIGHT_ANKLE];
+  if (l && landmarkVisibility(l) >= minConfidence) {
+    out.left = { x: l.x, y: l.y };
+  }
+  if (r && landmarkVisibility(r) >= minConfidence) {
+    out.right = { x: r.x, y: r.y };
+  }
+  return out;
+}
+
+const DEFAULT_ANKLE_TRAJ_MIN_INTERVAL_SEC = 0.1;
+
+/** 錄影是否已保存腳踝軌跡（[]＝已保存但無取樣；null/undefined＝舊版） */
+export function recordingHasSavedAnkleTrajectory(trajectory) {
+  return Array.isArray(trajectory);
+}
+
+/**
+ * 由姿勢影格序列建立腳踝軌跡（降採樣）。rotationDeg≠0 時會轉回影片座標。
+ * @returns {Array<{ t: number, left?: {x,y}, right?: {x,y} }>}
+ */
+export function buildAnkleTrajectoryFromFrames(frames, opts = {}) {
+  if (!frames?.length) return [];
+  const minInterval = opts.minIntervalSec ?? DEFAULT_ANKLE_TRAJ_MIN_INTERVAL_SEC;
+  const rotationDeg = Number(opts.rotationDeg) || 0;
+  const videoW = opts.videoW ?? 0;
+  const videoH = opts.videoH ?? 0;
+  const mapRotation = rotationDeg !== 0 && videoW > 0 && videoH > 0;
+  const traj = [];
+  let lastT = -Infinity;
+  for (const frame of frames) {
+    if (!frame?.landmarks) continue;
+    const t = frame.t;
+    if (traj.length && t - lastT < minInterval) continue;
+    const raw = anklesFromLandmarks(frame.landmarks, opts.minConfidence);
+    if (!raw.left && !raw.right) continue;
+    const row = { t };
+    const mapPoint = (pt) =>
+      mapRotation
+        ? analysisLandmarkToVideoNorm(pt, rotationDeg, videoW, videoH)
+        : { x: pt.x, y: pt.y };
+    if (raw.left) row.left = mapPoint(raw.left);
+    if (raw.right) row.right = mapPoint(raw.right);
+    traj.push(row);
+    lastT = t;
+  }
+  return traj;
+}
+
+/**
+ * 依 currentTime 在軌跡上線性插值（缺側時用最近有值點）。
+ */
+export function anklePointAtTime(trajectory, timeSec, foot) {
+  if (!Array.isArray(trajectory) || !trajectory.length) return null;
+  if (foot !== 'left' && foot !== 'right') return null;
+  const t = Math.max(0, Number(timeSec) || 0);
+  let before = null;
+  let after = null;
+  for (const row of trajectory) {
+    if (row.t > t) {
+      after = row;
+      break;
+    }
+    before = row;
+  }
+  const pick = (row) => (row?.[foot] ? { x: row[foot].x, y: row[foot].y } : null);
+  if (!before && !after) return null;
+  if (!before) return pick(after);
+  if (!after) return pick(before);
+  const p0 = pick(before);
+  const p1 = pick(after);
+  if (!p0 && !p1) return null;
+  if (!p0) return p1;
+  if (!p1) return p0;
+  const span = after.t - before.t;
+  if (span <= 1e-9) return { ...p0 };
+  const u = Math.max(0, Math.min(1, (t - before.t) / span));
+  return {
+    x: p0.x + u * (p1.x - p0.x),
+    y: p0.y + u * (p1.y - p0.y),
+  };
+}
+
+/** 影格緩衝區：找與 timeSec 最近的腳踝點（分析中即時用） */
+export function nearestAnklePointInFrames(frames, timeSec, foot, opts = {}) {
+  if (!frames?.length || (foot !== 'left' && foot !== 'right')) return null;
+  const t = Math.max(0, Number(timeSec) || 0);
+  const rotationDeg = Number(opts.rotationDeg) || 0;
+  const videoW = opts.videoW ?? 0;
+  const videoH = opts.videoH ?? 0;
+  const mapRotation = rotationDeg !== 0 && videoW > 0 && videoH > 0;
+  let best = null;
+  let bestDt = Infinity;
+  for (const frame of frames) {
+    const ankles = anklesFromLandmarks(frame.landmarks, opts.minConfidence);
+    const pt = ankles[foot];
+    if (!pt) continue;
+    const dt = Math.abs(frame.t - t);
+    if (dt < bestDt) {
+      bestDt = dt;
+      best = mapRotation
+        ? analysisLandmarkToVideoNorm(pt, rotationDeg, videoW, videoH)
+        : { x: pt.x, y: pt.y };
+    }
+  }
+  return best;
+}
+
 /** 錄影時間軸：僅保留回放同步所需欄位 */
 export function slimTimelineEvents(events) {
   if (!events?.length) return [];

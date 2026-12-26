@@ -16,7 +16,13 @@ import {
   buildInferredExamSubtitleTimeline,
   subtitleAtTime,
   recordingHasSavedSubtitles,
-} from './judge.js?v=20261227-1';
+  recordingHasSavedAnkleTrajectory,
+  getObjectContainLayout,
+  normLandmarkToContainPercent,
+  buildAnkleTrajectoryFromFrames,
+  anklePointAtTime,
+  nearestAnklePointInFrames,
+} from './judge.js?v=20261227-2';
 
 const STORAGE_SENS = 'jumprope-sensitivity-v1';
 const STORAGE_RECORDS = 'jumprope-records-v1';
@@ -31,6 +37,8 @@ const REPLAY_NO_TIMELINE_MSG =
   '此錄影為舊版，未保存次數時間軸，無法同步顯示次數。';
 const REPLAY_NO_SUBTITLES_MSG =
   '此錄影未保存語音字幕時間軸，無法同步字幕（次數回放不受影響）。';
+const REPLAY_NO_ANKLE_TRAJECTORY_MSG =
+  '此錄影為舊版，未保存腳踝軌跡；次數標記固定在畫面下方。';
 
 let recordingDbPromise = null;
 const recordingStorage = {
@@ -186,8 +194,11 @@ const state = {
   examRecordingUrl: null,
   examRecordingMime: null,
   examRecordingTimeline: null,
+  examRecordingAnkleTrajectory: null,
   examRecordingSubtitles: null,
   examRecordingCameraFacing: null,
+  lastAnalyzeAnkleTrajectory: null,
+  lastAnalyzeRotation: 0,
   lastAnalyzeMediaStartAt: 0,
   recordingError: null,
   examRecordingStopPromise: null,
@@ -833,6 +844,7 @@ function resetExamPreviewOverlays() {
   if (topRight) topRight.textContent = '右腳 0';
   if (topLeft) topLeft.textContent = '左腳 0';
   $('examFootMarkers')?.classList.add('hidden');
+  setFootMarkersLayoutMode($('examFootMarkers'), false);
   for (const id of ['examFootMarkerScreenLeft', 'examFootMarkerScreenRight']) {
     const el = $(id);
     if (!el) continue;
@@ -870,6 +882,8 @@ function resetReplayOverlayDom(video) {
   const topLeft = overlay.querySelector('[data-role="replay-top-left"]');
   if (topRight) topRight.textContent = '右腳 0';
   if (topLeft) topLeft.textContent = '左腳 0';
+  const markersWrap = overlay.querySelector('[data-role="replay-foot-markers"]');
+  setFootMarkersLayoutMode(markersWrap, false);
   for (const el of overlay.querySelectorAll('[data-role="marker-screen-left"], [data-role="marker-screen-right"]')) {
     el.textContent = '';
     el.classList.remove('ok', 'fail');
@@ -909,7 +923,7 @@ function replayMirrorPreviewX(cameraFacing) {
   return cameraFacing === 'user';
 }
 
-function applyReplayOverlayToDom(overlay, overlayState, cameraFacing) {
+function applyReplayOverlayToDom(overlay, overlayState, cameraFacing, positioning = {}) {
   if (!overlay || !overlayState) return;
   const mirror = replayMirrorPreviewX(cameraFacing);
   const top = overlay.querySelector('[data-role="replay-top"]');
@@ -939,11 +953,32 @@ function applyReplayOverlayToDom(overlay, overlayState, cameraFacing) {
       el.classList.remove('ok');
     }
   }
+  const video = overlay.closest('.video-wrap')?.querySelector('video');
+  const metrics = video ? videoWrapContainMetrics(video) : null;
+  applyFootMarkerPositions(markersWrap, overlayState, mirror, metrics, {
+    ankleTrajectory: positioning.ankleTrajectory,
+    frameBuffer: positioning.frameBuffer,
+    timeSec: positioning.timeSec ?? 0,
+    followAnkles: positioning.followAnkles !== false,
+    legacyFixed: positioning.legacyFixed === true,
+    rotationDeg: positioning.rotationDeg ?? 0,
+  });
 }
 
 function attachReplayTimelineSync(
   video,
-  { timeline, subtitles, cameraFacing, hasTimeline, hasSubtitles, mediaStartAt = 0 }
+  {
+    timeline,
+    subtitles,
+    cameraFacing,
+    hasTimeline,
+    hasSubtitles,
+    mediaStartAt = 0,
+    ankleTrajectory = null,
+    hasAnkleTrajectory,
+    rotationDeg = 0,
+    analyzeFrameBuffer = null,
+  }
 ) {
   if (!video) return;
   detachReplayTimelineSync(video);
@@ -978,15 +1013,36 @@ function attachReplayTimelineSync(
       : 'environment';
 
   const savedTimeline = Array.isArray(timeline) ? timeline : [];
+  const trajOk =
+    hasAnkleTrajectory === true || recordingHasSavedAnkleTrajectory(ankleTrajectory);
+  const savedTraj = trajOk && Array.isArray(ankleTrajectory) ? ankleTrajectory : null;
+  const oldRecordingNoTraj = hasTimeline && !trajOk;
+  const canFollowAnkles =
+    hasTimeline &&
+    (savedTraj?.length > 0 || analyzeFrameBuffer?.length > 0);
 
   const update = () => {
     const rel = Math.max(0, video.currentTime - startAt);
     const stateUi = computeReplayOverlayFromEvents(savedTimeline, rel);
-    applyReplayOverlayToDom(overlay, stateUi, facing);
+    applyReplayOverlayToDom(overlay, stateUi, facing, {
+      ankleTrajectory: savedTraj,
+      frameBuffer: analyzeFrameBuffer,
+      timeSec: rel,
+      followAnkles: canFollowAnkles,
+      legacyFixed: hasTimeline && !canFollowAnkles,
+      rotationDeg,
+    });
     if (subtitlesOk && savedSubtitles) {
       applyReplaySubtitleToDom(overlay, subtitleAtTime(savedSubtitles, rel));
     } else {
       applyReplaySubtitleToDom(overlay, REPLAY_NO_SUBTITLES_MSG, { hint: true });
+    }
+    if (oldRecordingNoTraj && notice) {
+      notice.textContent = REPLAY_NO_ANKLE_TRAJECTORY_MSG;
+      notice.classList.remove('hidden');
+    } else if (notice && hasTimeline && !oldRecordingNoTraj) {
+      notice.textContent = '';
+      notice.classList.add('hidden');
     }
   };
 
@@ -1005,6 +1061,8 @@ function attachReplayTimelineSync(
     handlers,
     timeline: savedTimeline,
     cameraFacing: facing,
+    ankleTrajectory: savedTraj,
+    rotationDeg,
   });
   update();
 }
@@ -1046,6 +1104,31 @@ function updateExamPreviewOverlays(result) {
     }
   }
   examSession.lastOverlayEventIndex = events.length - 1;
+  positionLiveExamFootMarkers(lastExamOverlayLandmarks);
+}
+
+function positionLiveExamFootMarkers(landmarks) {
+  if (examPhase !== EXAM_PHASE.COUNTING || !landmarks?.length) return;
+  const markersWrap = $('examFootMarkers');
+  const metrics = examPreviewContainMetrics();
+  const partial = state.lastResult;
+  if (!markersWrap || !metrics || !partial) return;
+  const mirror = examPreviewMirrorX();
+  const t = state.landmarkBuffer.length
+    ? state.landmarkBuffer[state.landmarkBuffer.length - 1].t
+    : 0;
+  const overlayState = computeReplayOverlayFromEvents(partial.events, t + 0.001);
+  setFootMarkersLayoutMode(markersWrap, false);
+  const vis = (p) => p?.visibility ?? p?.presence ?? 0;
+  const ankleIdx = { left: 27, right: 28 };
+  for (const foot of ['left', 'right']) {
+    const el = footMarkerElInContainer(markersWrap, foot, mirror);
+    const m = overlayState.markers[foot];
+    if (!el || !m || m.kind === 'empty') continue;
+    const p = landmarks[ankleIdx[foot]];
+    if (!p || vis(p) < 0.35) continue;
+    positionFootMarkerEl(el, p.x, p.y, metrics.layout, metrics.cw, metrics.ch, mirror);
+  }
 }
 
 function showExamPreviewOverlaysForCounting() {
@@ -1200,21 +1283,122 @@ async function loadPoseModel() {
 }
 
 function getExamContainLayout(video, cw, ch) {
+  return getObjectContainLayout(cw, ch, video.videoWidth, video.videoHeight);
+}
+
+function videoWrapContainMetrics(video) {
+  const wrap = video?.closest('.video-wrap');
+  if (!wrap || !video) return null;
+  const cw = Math.max(1, wrap.clientWidth);
+  const ch = Math.max(1, wrap.clientHeight);
   const vw = video.videoWidth;
   const vh = video.videoHeight;
-  if (!vw || !vh || !cw || !ch) {
-    return { dx: 0, dy: 0, dw: cw || 0, dh: ch || 0, scale: 1 };
+  const layout =
+    vw && vh
+      ? getObjectContainLayout(cw, ch, vw, vh)
+      : getObjectContainLayout(cw, ch, cw, ch);
+  return { layout, cw, ch, vw, vh };
+}
+
+function examPreviewContainMetrics() {
+  const video = $('examVideo');
+  const wrap = $('examPreviewWrap');
+  if (!video || !wrap) return null;
+  const cw = Math.max(1, wrap.clientWidth);
+  const ch = Math.max(1, wrap.clientHeight);
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  const layout =
+    vw && vh
+      ? getObjectContainLayout(cw, ch, vw, vh)
+      : getObjectContainLayout(cw, ch, cw, ch);
+  return { layout, cw, ch, vw, vh };
+}
+
+function setFootMarkersLayoutMode(markersWrap, legacyFixed) {
+  if (!markersWrap) return;
+  markersWrap.classList.toggle('foot-markers-legacy-fixed', !!legacyFixed);
+  for (const el of markersWrap.querySelectorAll('[data-role="marker-screen-left"], [data-role="marker-screen-right"]')) {
+    el.style.left = '';
+    el.style.top = '';
   }
-  const scale = Math.min(cw / vw, ch / vh);
-  const dw = vw * scale;
-  const dh = vh * scale;
-  return {
-    dx: (cw - dw) / 2,
-    dy: (ch - dh) / 2,
-    dw,
-    dh,
-    scale,
-  };
+}
+
+function positionFootMarkerEl(el, normX, normY, layout, containerW, containerH, mirrorX) {
+  if (!el || !layout) return;
+  const { leftPct, topPct } = normLandmarkToContainPercent(
+    normX,
+    normY,
+    layout,
+    containerW,
+    containerH,
+    { mirrorX }
+  );
+  el.style.left = `${leftPct}%`;
+  el.style.top = `${topPct}%`;
+}
+
+function resolveAnklePointForFoot({
+  foot,
+  timeSec,
+  ankleTrajectory,
+  frameBuffer,
+  rotationDeg,
+  videoW,
+  videoH,
+}) {
+  if (ankleTrajectory?.length) {
+    return anklePointAtTime(ankleTrajectory, timeSec, foot);
+  }
+  if (frameBuffer?.length) {
+    return nearestAnklePointInFrames(frameBuffer, timeSec, foot, {
+      rotationDeg,
+      videoW,
+      videoH,
+    });
+  }
+  return null;
+}
+
+function applyFootMarkerPositions(
+  markersWrap,
+  overlayState,
+  mirrorX,
+  metrics,
+  {
+    ankleTrajectory = null,
+    frameBuffer = null,
+    timeSec = 0,
+    followAnkles = true,
+    legacyFixed = false,
+    rotationDeg = 0,
+  } = {}
+) {
+  if (!markersWrap) return;
+  const useFollow = followAnkles && !legacyFixed && metrics?.layout;
+  setFootMarkersLayoutMode(markersWrap, !useFollow);
+  if (!useFollow) return;
+
+  const { layout, cw, ch, vw, vh } = metrics;
+  for (const foot of ['left', 'right']) {
+    const el = footMarkerElInContainer(markersWrap, foot, mirrorX);
+    if (!el) continue;
+    const m = overlayState.markers[foot];
+    if (!m || m.kind === 'empty') {
+      continue;
+    }
+    const pt = resolveAnklePointForFoot({
+      foot,
+      timeSec,
+      ankleTrajectory,
+      frameBuffer,
+      rotationDeg,
+      videoW: vw,
+      videoH: vh,
+    });
+    if (!pt) continue;
+    positionFootMarkerEl(el, pt.x, pt.y, layout, cw, ch, mirrorX);
+  }
 }
 
 function syncExamCanvasSize(canvas) {
@@ -1393,6 +1577,9 @@ function startExamPreviewLoop() {
     if (landmarks) {
       lastExamOverlayLandmarks = landmarks;
       drawExamPoseOverlay(ctx, landmarks, layout);
+      if (examPhase === EXAM_PHASE.COUNTING && state.examRunning) {
+        positionLiveExamFootMarkers(landmarks);
+      }
     } else {
       lastExamOverlayLandmarks = null;
       ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -1555,7 +1742,7 @@ async function pruneRecordingsInIdb(db) {
   await idbTxComplete(tx);
 }
 
-async function saveExamRecordingToIdb(blob, result) {
+async function saveExamRecordingToIdb(blob, result, ankleTrajectory) {
   if (recordingStorage.mode !== 'idb' || !blob?.size) return false;
   const mime = state.examRecordingMime || blob.type || 'video/webm';
   const entry = {
@@ -1566,6 +1753,7 @@ async function saveExamRecordingToIdb(blob, result) {
     leftCount: result.leftReferenceCount,
     cameraFacing: state.cameraFacing,
     timeline: slimTimelineEvents(result.events),
+    ankleTrajectory: Array.isArray(ankleTrajectory) ? ankleTrajectory : [],
     subtitles: buildRecordingSubtitleTimeline({
       durationSec: state.durationSec,
       events: result.events,
@@ -1751,6 +1939,8 @@ async function playSavedRecording(id, cardEl) {
     cameraFacing: row.cameraFacing || meta.cameraFacing || 'environment',
     hasTimeline: recordingHasSavedTimeline(row.timeline),
     hasSubtitles: recordingHasSavedSubtitles(row.subtitles),
+    ankleTrajectory: row.ankleTrajectory,
+    hasAnkleTrajectory: recordingHasSavedAnkleTrajectory(row.ankleTrajectory),
   });
   video.play().catch(() => {});
 }
@@ -1828,6 +2018,7 @@ function releaseExamRecording() {
   state.examRecordingBlob = null;
   state.examRecordingMime = null;
   state.examRecordingTimeline = null;
+  state.examRecordingAnkleTrajectory = null;
   state.examRecordingSubtitles = null;
   state.examRecordingCameraFacing = null;
   state.recordingError = null;
@@ -1938,6 +2129,10 @@ function updateExamRecordingUi(result) {
         state.examRecordingCameraFacing || state.cameraFacing || 'environment',
       hasTimeline: recordingHasSavedTimeline(state.examRecordingTimeline),
       hasSubtitles: recordingHasSavedSubtitles(state.examRecordingSubtitles),
+      ankleTrajectory: state.examRecordingAnkleTrajectory,
+      hasAnkleTrajectory: recordingHasSavedAnkleTrajectory(
+        state.examRecordingAnkleTrajectory
+      ),
     });
     dl.classList.remove('hidden');
     dl.dataset.filename = formatExamRecordingFilename(
@@ -2074,22 +2269,36 @@ const ANALYZE_OVERLAY_RECOMPUTE_EVERY_SAMPLES = 15;
 const ANALYZE_OVERLAY_RECOMPUTE_EVERY_MEDIA_SEC = 0.5;
 const ANALYZE_PLAYBACK_CAMERA_FACING = 'environment';
 
-function createAnalyzeIncrementalOverlayUpdater(video, { startAt, limitToTestWindow, durationSec }) {
+function createAnalyzeIncrementalOverlayUpdater(
+  video,
+  { startAt, limitToTestWindow, durationSec, rotationDeg = 0 }
+) {
   let cachedTimeline = [];
   let cachedSubtitles = [];
   let lastRecomputeAtSample = 0;
   let lastRecomputeMediaT = -Infinity;
+  let liveBuffer = [];
 
   const overlay = () => replayOverlayRootForVideo(video);
 
-  const showZero = (relTimeSec) => {
+  const showZero = (relTimeSec, buffer = liveBuffer) => {
     const root = overlay();
     if (!root) return;
     root.querySelector('[data-role="replay-top"]')?.classList.remove('hidden');
     root.querySelector('[data-role="replay-foot-markers"]')?.classList.remove('hidden');
     const stateUi = computeReplayOverlayFromEvents(cachedTimeline, relTimeSec);
-    applyReplayOverlayToDom(root, stateUi, ANALYZE_PLAYBACK_CAMERA_FACING);
+    const metrics = videoWrapContainMetrics(video);
+    const markersWrap = root.querySelector('[data-role="replay-foot-markers"]');
+    applyReplayOverlayToDom(root, stateUi, ANALYZE_PLAYBACK_CAMERA_FACING, {
+      frameBuffer: buffer,
+      timeSec: relTimeSec,
+      followAnkles: !!buffer?.length,
+      rotationDeg,
+    });
     applyReplaySubtitleToDom(root, subtitleAtTime(cachedSubtitles, relTimeSec));
+    if (markersWrap && buffer?.length && metrics) {
+      setFootMarkersLayoutMode(markersWrap, false);
+    }
   };
 
   const recomputeTimeline = (buffer) => {
@@ -2131,6 +2340,7 @@ function createAnalyzeIncrementalOverlayUpdater(video, { startAt, limitToTestWin
       showZero(0);
     },
     tick(buffer, mediaTime, sampleCount) {
+      liveBuffer = buffer || [];
       const rel = Math.max(0, mediaTime - startAt);
       const shouldRecompute =
         !buffer?.length ||
@@ -2141,7 +2351,7 @@ function createAnalyzeIncrementalOverlayUpdater(video, { startAt, limitToTestWin
         lastRecomputeMediaT = mediaTime;
         recomputeTimeline(buffer);
       }
-      showZero(rel);
+      showZero(rel, liveBuffer);
     },
     applyFinal(events) {
       cachedTimeline = slimTimelineEvents(events);
@@ -2170,7 +2380,11 @@ function prepareAnalyzeVideoForNewRun(video) {
   video.removeAttribute('controls');
 }
 
-function finishAnalyzeVideoWithReplaySync(video, events, { subtitles, mediaStartAt = 0 } = {}) {
+function finishAnalyzeVideoWithReplaySync(
+  video,
+  events,
+  { subtitles, mediaStartAt = 0, ankleTrajectory = null, rotationDeg = 0 } = {}
+) {
   const timeline = slimTimelineEvents(events);
   const scores = countScoreFromEvents(events);
   const lastT = timeline.length ? timeline[timeline.length - 1].time : 0;
@@ -2182,12 +2396,27 @@ function finishAnalyzeVideoWithReplaySync(video, events, { subtitles, mediaStart
       rightCount: scores.rightSuccessCount,
       elapsedSec: lastT,
     });
+  const traj =
+    ankleTrajectory ??
+    state.lastAnalyzeAnkleTrajectory ??
+    buildAnkleTrajectoryFromFrames(state.landmarkBuffer, {
+      rotationDeg: rotationDeg || state.lastAnalyzeRotation,
+      videoW: video.videoWidth,
+      videoH: video.videoHeight,
+    });
   const overlay = replayOverlayRootForVideo(video);
   if (overlay) {
     applyReplayOverlayToDom(
       overlay,
       computeReplayOverlayFromEvents(timeline, lastT + 0.001),
-      ANALYZE_PLAYBACK_CAMERA_FACING
+      ANALYZE_PLAYBACK_CAMERA_FACING,
+      {
+        ankleTrajectory: traj,
+        timeSec: lastT + 0.001,
+        followAnkles: traj?.length > 0,
+        legacyFixed: !traj?.length,
+        rotationDeg: rotationDeg || state.lastAnalyzeRotation,
+      }
     );
     applyReplaySubtitleToDom(
       overlay,
@@ -2203,6 +2432,9 @@ function finishAnalyzeVideoWithReplaySync(video, events, { subtitles, mediaStart
     hasTimeline: true,
     hasSubtitles: true,
     mediaStartAt,
+    ankleTrajectory: traj,
+    hasAnkleTrajectory: recordingHasSavedAnkleTrajectory(traj),
+    rotationDeg: rotationDeg || state.lastAnalyzeRotation,
   });
 }
 
@@ -2537,6 +2769,7 @@ async function finalizeExamSession(mode = 'complete') {
     windowEndSec: stopSec,
   });
   state.examRecordingTimeline = slimTimelineEvents(result.events);
+  state.examRecordingAnkleTrajectory = buildAnkleTrajectoryFromFrames(filtered);
   state.examRecordingSubtitles = buildRecordingSubtitleTimeline({
     durationSec: state.durationSec,
     events: result.events,
@@ -2551,7 +2784,11 @@ async function finalizeExamSession(mode = 'complete') {
   $('resultLeft').textContent = result.leftReferenceCount;
   updateExamRecordingUi(result);
   if (blob) {
-    const saved = await saveExamRecordingToIdb(blob, result);
+    const saved = await saveExamRecordingToIdb(
+      blob,
+      result,
+      state.examRecordingAnkleTrajectory
+    );
     if (!saved && recordingStorage.mode === 'unavailable') {
       syncSavedRecordingsIdbNotice();
     }
@@ -3283,6 +3520,7 @@ async function analyzeVideoFile({ captureBackup = false } = {}) {
       startAt,
       limitToTestWindow: limitWindow,
       durationSec: state.durationSec,
+      rotationDeg: rotation,
     });
     overlayUpdater.reset();
     const sampleHooks = {
@@ -3358,6 +3596,12 @@ async function analyzeVideoFile({ captureBackup = false } = {}) {
 
     const limitToTestWindow = limitWindow;
     const result = runAnalysisOnBuffer(buffer, { limitToTestWindow });
+    state.lastAnalyzeRotation = rotation;
+    state.lastAnalyzeAnkleTrajectory = buildAnkleTrajectoryFromFrames(buffer, {
+      rotationDeg: rotation,
+      videoW: video.videoWidth,
+      videoH: video.videoHeight,
+    });
     const fps =
       buffer.length >= 2
         ? 1 / medianDtFromBuffer(buffer)
@@ -3386,6 +3630,8 @@ async function analyzeVideoFile({ captureBackup = false } = {}) {
     finishAnalyzeVideoWithReplaySync(video, result.events, {
       subtitles: overlayUpdater.getSubtitles(),
       mediaStartAt: startAt,
+      ankleTrajectory: state.lastAnalyzeAnkleTrajectory,
+      rotationDeg: rotation,
     });
   } catch (e) {
     status.textContent = friendlyAnalyzeError(e);

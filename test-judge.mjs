@@ -8,7 +8,14 @@ import {
   computeReplayOverlayFromEvents,
   markerDomSlotForAnatomicalFoot,
   recordingHasSavedTimeline,
+  recordingHasSavedAnkleTrajectory,
   recordingHasSavedSubtitles,
+  getObjectContainLayout,
+  mirrorNormX,
+  normLandmarkToContainPercent,
+  analysisLandmarkToVideoNorm,
+  buildAnkleTrajectoryFromFrames,
+  anklePointAtTime,
   buildPreCountdownSubtitleTimeline,
   buildRecordingSubtitleTimeline,
   recordingSubtitleEndsWithStopAtWindow,
@@ -403,6 +410,62 @@ function testExamTimeWindowExcludesOutside() {
   console.log('OK 測驗時間窗（開始前／停後不計）');
 }
 
+function testContainLayoutAndMirror() {
+  const layout = getObjectContainLayout(400, 600, 800, 600);
+  assert(Math.abs(layout.dw - 400) < 0.01, '寬受限時 dw 應貼滿容器寬');
+  assert(layout.dy > 0, 'letterbox 應有上下留白');
+  const mirrored = normLandmarkToContainPercent(0.2, 0.8, layout, 400, 600, {
+    mirrorX: true,
+  });
+  const plain = normLandmarkToContainPercent(0.8, 0.8, layout, 400, 600, {
+    mirrorX: false,
+  });
+  assert(Math.abs(mirrored.leftPct - plain.leftPct) < 0.02, '鏡像 x 應對稱');
+  assert(mirrorNormX(0.25, true) === 0.75, 'mirrorNormX');
+  console.log('OK letterbox 座標與鏡像 x');
+}
+
+function testAnalysisRotationToVideoNorm() {
+  const lm = { x: 0.25, y: 0.5 };
+  const v = analysisLandmarkToVideoNorm(lm, 90, 640, 480);
+  assert(v.x != null && v.y != null, '90° 轉換應有座標');
+  const back0 = analysisLandmarkToVideoNorm(lm, 0, 640, 480);
+  assert(back0.x === 0.25 && back0.y === 0.5, '0° 不變');
+  console.log('OK 分析旋轉座標轉換');
+}
+
+function testAnkleTrajectoryInterp() {
+  const frames = [];
+  const dt = 1 / 30;
+  for (let i = 0; i <= 6; i++) {
+    const t = i * dt;
+    frames.push(
+      synthFrame(t, {
+        leftLift: 0.02,
+        rightLift: 0.02,
+      })
+    );
+  }
+  const traj = buildAnkleTrajectoryFromFrames(frames, { minIntervalSec: 0.1 });
+  assert(traj.length >= 2, '軌跡應降採樣');
+  const mid = anklePointAtTime(traj, traj[0].t + (traj[1].t - traj[0].t) * 0.5, 'left');
+  assert(mid && mid.x > 0 && mid.y > 0, '插值應在左右腳踝之間');
+  const nearest = anklePointAtTime(traj, traj[traj.length - 1].t, 'right');
+  assert(nearest, '最近點應有右腳');
+  console.log('OK 腳踝軌跡降採樣與插值');
+}
+
+function testRecordingHasSavedAnkleTrajectoryBoundary() {
+  assert(!recordingHasSavedAnkleTrajectory(null), 'null 舊錄影無軌跡');
+  assert(!recordingHasSavedAnkleTrajectory(undefined), 'undefined 舊錄影無軌跡');
+  assert(recordingHasSavedAnkleTrajectory([]), '空陣列為已保存軌跡');
+  assert(
+    recordingHasSavedAnkleTrajectory([{ t: 0, left: { x: 0.5, y: 0.8 } }]),
+    '有點即已保存'
+  );
+  console.log('OK 舊錄影無腳踝軌跡邊界');
+}
+
 function testRecordingHasSavedTimelineBoundary() {
   assert(!recordingHasSavedTimeline(null), 'null 為舊版未保存');
   assert(!recordingHasSavedTimeline(undefined), 'undefined 為舊版未保存');
@@ -735,6 +798,10 @@ function run() {
   testIsolatedUnknownNoRescue();
   testIsolatedStuckNoRescue();
   testExamTimeWindowExcludesOutside();
+  testContainLayoutAndMirror();
+  testAnalysisRotationToVideoNorm();
+  testAnkleTrajectoryInterp();
+  testRecordingHasSavedAnkleTrajectoryBoundary();
   testRecordingHasSavedTimelineBoundary();
   testReplayOverlayBeforeStart();
   testReplayOverlaySuccessAccum();
