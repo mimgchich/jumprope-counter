@@ -1076,11 +1076,37 @@ export function anatomicalFootMarkerColorClass(foot) {
 }
 
 /**
- * 標記應在腳底畫面位置的哪一外側（依鏡像後的影片正規化 x，非解剖左右）。
+ * 僅一腳點可用時：依解剖左右與預覽鏡像推定標記應朝畫面左或右外側（面對鏡頭語意）。
  */
-export function footMarkerOutsideClassFromVideoNorm(normX, mirrorX) {
-  const sx = mirrorNormX(normX, mirrorX);
-  return sx < 0.5 ? 'marker-outside-left' : 'marker-outside-right';
+export function footMarkerOutsideClassFallback(foot, mirrorX) {
+  if (foot === 'right') {
+    return mirrorX ? 'marker-outside-right' : 'marker-outside-left';
+  }
+  if (foot === 'left') {
+    return mirrorX ? 'marker-outside-left' : 'marker-outside-right';
+  }
+  return 'marker-outside-right';
+}
+
+/**
+ * 標記應在腳底解剖外側：兩腳點齊全時依顯示畫面左右相對位置（已 mirrorX）分配相反方向；
+ * 僅一腳或兩腳重疊時退回 {@link footMarkerOutsideClassFallback}。
+ *
+ * @param {'left'|'right'} foot
+ * @param {{ mirrorX?: boolean, soles?: { left?: { x: number }, right?: { x: number } } }} opts
+ */
+export function footMarkerOutsideClassForFoot(foot, { mirrorX = false, soles } = {}) {
+  const leftX = soles?.left?.x;
+  const rightX = soles?.right?.x;
+  if (leftX != null && rightX != null) {
+    const leftSx = mirrorNormX(leftX, mirrorX);
+    const rightSx = mirrorNormX(rightX, mirrorX);
+    const mySx = foot === 'left' ? leftSx : rightSx;
+    const otherSx = foot === 'left' ? rightSx : leftSx;
+    if (mySx < otherSx) return 'marker-outside-left';
+    if (mySx > otherSx) return 'marker-outside-right';
+  }
+  return footMarkerOutsideClassFallback(foot, mirrorX);
 }
 
 export const FOOT_MARKER_OUTSIDE_CLASSES = ['marker-outside-left', 'marker-outside-right'];
@@ -1092,18 +1118,23 @@ export const FOOT_MARKER_SYMBOL_SUCCESS = '✓';
 export const FOOT_MARKER_SYMBOL_STUCK = '✖';
 
 /**
- * 腳邊標記顯示字串（符號與累積數字並排，例如「✓ 12」）。
+ * 腳邊標記顯示字串（符號靠近腳、數字在外側）。
+ * 畫面右側外側標記為「✓ 12」；左側外側為「12 ✓」（見 marker-outside-left／right）。
  */
-export function footMarkerDisplayText(marker) {
+export function footMarkerDisplayText(marker, outsideClass = 'marker-outside-right') {
   if (!marker || marker.kind === 'empty') return '';
   const count = Number(marker.count) || 0;
-  if (marker.kind === 'success') {
-    return `${FOOT_MARKER_SYMBOL_SUCCESS} ${count}`;
+  const sym =
+    marker.kind === 'success'
+      ? FOOT_MARKER_SYMBOL_SUCCESS
+      : marker.kind === 'stuck'
+        ? FOOT_MARKER_SYMBOL_STUCK
+        : '';
+  if (!sym) return '';
+  if (outsideClass === 'marker-outside-left') {
+    return `${count} ${sym}`;
   }
-  if (marker.kind === 'stuck') {
-    return `${FOOT_MARKER_SYMBOL_STUCK} ${count}`;
-  }
-  return '';
+  return `${sym} ${count}`;
 }
 
 /** 腳邊標記 DOM 內容（符號與數字分開 span，避免重疊）。 */

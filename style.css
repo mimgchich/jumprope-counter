@@ -540,6 +540,7 @@ input[type="range"] {
 }
 
 .exam-foot-marker.marker-outside-left {
+  flex-direction: row-reverse;
   transform: translate(calc(-100% - 12px + var(--marker-shift-x, 0px)), -50%);
 }
 
@@ -575,6 +576,11 @@ input[type="range"] {
   box-shadow: none;
   padding: 0;
   text-shadow: 0 1px 5px rgba(0, 0, 0, 0.92);
+}
+
+.exam-foot-markers.foot-markers-legacy-fixed .exam-foot-marker-screen-left,
+.exam-foot-markers.foot-markers-legacy-fixed [data-role='marker-screen-left'] {
+  flex-direction: row-reverse;
 }
 
 .exam-foot-marker.ok .foot-marker-symbol {

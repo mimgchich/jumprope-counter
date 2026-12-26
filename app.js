@@ -23,10 +23,10 @@ import {
   anklePointAtTime,
   nearestAnklePointInFrames,
   soleFromLandmarks,
-  footMarkerOutsideClassFromVideoNorm,
+  footMarkerOutsideClassForFoot,
   FOOT_MARKER_OUTSIDE_CLASSES,
   applyFootMarkerToElement,
-} from './judge.js?v=20261227-4';
+} from './judge.js?v=20261227-5';
 
 const STORAGE_SENS = 'jumprope-sensitivity-v1';
 const STORAGE_RECORDS = 'jumprope-records-v1';
@@ -1123,7 +1123,7 @@ function positionLiveExamFootMarkers(landmarks) {
     if (!el || !m || m.kind === 'empty') continue;
     const p = soles[foot];
     if (!p) continue;
-    positionFootMarkerEl(el, p.x, p.y, metrics.layout, metrics.cw, metrics.ch, mirror);
+    positionFootMarkerEl(el, foot, p.x, p.y, metrics.layout, metrics.cw, metrics.ch, mirror, soles);
   }
   clampFootMarkersInWrap(markersWrap);
 }
@@ -1382,7 +1382,17 @@ function clampFootMarkersInWrap(markersWrap) {
   }
 }
 
-function positionFootMarkerEl(el, normX, normY, layout, containerW, containerH, mirrorX) {
+function positionFootMarkerEl(
+  el,
+  foot,
+  normX,
+  normY,
+  layout,
+  containerW,
+  containerH,
+  mirrorX,
+  soles = null
+) {
   if (!el || !layout) return;
   el.style.setProperty('--marker-shift-x', '0px');
   const { leftPct, topPct } = normLandmarkToContainPercent(
@@ -1396,7 +1406,9 @@ function positionFootMarkerEl(el, normX, normY, layout, containerW, containerH, 
   el.style.left = `${leftPct}%`;
   el.style.top = `${topPct}%`;
   el.classList.remove(...FOOT_MARKER_OUTSIDE_CLASSES);
-  el.classList.add(footMarkerOutsideClassFromVideoNorm(normX, mirrorX));
+  el.classList.add(
+    footMarkerOutsideClassForFoot(foot, { mirrorX, soles: soles ?? { [foot]: { x: normX } } })
+  );
 }
 
 function resolveAnklePointForFoot({
@@ -1441,13 +1453,8 @@ function applyFootMarkerPositions(
   if (!useFollow) return;
 
   const { layout, cw, ch, vw, vh } = metrics;
+  const soles = {};
   for (const foot of ['left', 'right']) {
-    const el = footMarkerElInContainer(markersWrap, foot, mirrorX);
-    if (!el) continue;
-    const m = overlayState.markers[foot];
-    if (!m || m.kind === 'empty') {
-      continue;
-    }
     const pt = resolveAnklePointForFoot({
       foot,
       timeSec,
@@ -1457,8 +1464,18 @@ function applyFootMarkerPositions(
       videoW: vw,
       videoH: vh,
     });
+    if (pt) soles[foot] = pt;
+  }
+  for (const foot of ['left', 'right']) {
+    const el = footMarkerElInContainer(markersWrap, foot, mirrorX);
+    if (!el) continue;
+    const m = overlayState.markers[foot];
+    if (!m || m.kind === 'empty') {
+      continue;
+    }
+    const pt = soles[foot];
     if (!pt) continue;
-    positionFootMarkerEl(el, pt.x, pt.y, layout, cw, ch, mirrorX);
+    positionFootMarkerEl(el, foot, pt.x, pt.y, layout, cw, ch, mirrorX, soles);
   }
   clampFootMarkersInWrap(markersWrap);
 }

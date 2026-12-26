@@ -14,7 +14,8 @@ import {
   POSE,
   soleFromLandmarks,
   anatomicalFootMarkerColorClass,
-  footMarkerOutsideClassFromVideoNorm,
+  footMarkerOutsideClassForFoot,
+  footMarkerOutsideClassFallback,
   nearestAnklePointInFrames,
   recordingHasSavedTimeline,
   recordingHasSavedAnkleTrajectory,
@@ -613,10 +614,14 @@ function testReplayOverlayUnsortedAndBoundary() {
 }
 
 function testFootMarkerDisplaySideBySide() {
-  const success = footMarkerDisplayText({ kind: 'success', count: 12 });
-  assert(success.includes(FOOT_MARKER_SYMBOL_SUCCESS), '成功應含 ✓');
-  assert(success.includes('12'), '成功應含累積 12');
-  assert(success === `${FOOT_MARKER_SYMBOL_SUCCESS} 12`, '成功為符號與數字並排字串');
+  const successRight = footMarkerDisplayText({ kind: 'success', count: 12 });
+  assert(successRight === `${FOOT_MARKER_SYMBOL_SUCCESS} 12`, '右外側：符號靠腳、數字在外');
+
+  const successLeft = footMarkerDisplayText(
+    { kind: 'success', count: 12 },
+    'marker-outside-left'
+  );
+  assert(successLeft === `12 ${FOOT_MARKER_SYMBOL_SUCCESS}`, '左外側：數字在外、符號靠腳');
 
   const stuckAfter = computeReplayOverlayFromEvents(
     [
@@ -626,9 +631,7 @@ function testFootMarkerDisplaySideBySide() {
     1
   );
   const stuckText = footMarkerDisplayText(stuckAfter.markers.right);
-  assert(stuckText.includes(FOOT_MARKER_SYMBOL_STUCK), '卡繩應含 ✖');
-  assert(stuckText.includes('1'), '卡繩應保留累積 1');
-  assert(stuckText === `${FOOT_MARKER_SYMBOL_STUCK} 1`, '卡繩為符號與數字並排');
+  assert(stuckText === `${FOOT_MARKER_SYMBOL_STUCK} 1`, '卡繩右外側符號在前');
 
   const html = footMarkerDomHtml({ kind: 'success', count: 3 });
   assert(
@@ -636,7 +639,7 @@ function testFootMarkerDisplaySideBySide() {
     'DOM 結構應分開符號與數字 span'
   );
   assert(html.includes(FOOT_MARKER_SYMBOL_SUCCESS) && html.includes('>3<'), '結構含 ✓ 與 3');
-  console.log('OK 腳邊標記：符號與累積數字並排');
+  console.log('OK 腳邊標記：符號靠腳、數字在外側順序');
 }
 
 function testSoleFromLandmarksHeelToeAndFallback() {
@@ -683,23 +686,68 @@ function testFootMarkerFootColorAndOutside() {
   );
   assert(overlay.markers.right.foot === 'right', '標記物件帶解剖 foot');
 
+  const bothLeftHalf = {
+    left: { x: 0.32 },
+    right: { x: 0.28 },
+  };
   assert(
-    footMarkerOutsideClassFromVideoNorm(0.2, false) === 'marker-outside-left',
-    '畫面左側腳底→標記在左外側'
+    footMarkerOutsideClassForFoot('right', { mirrorX: false, soles: bothLeftHalf }) ===
+      'marker-outside-left',
+    '兩腳同在左半：畫面較左的右腳→左外側'
   );
   assert(
-    footMarkerOutsideClassFromVideoNorm(0.8, false) === 'marker-outside-right',
-    '畫面右側腳底→標記在右外側'
+    footMarkerOutsideClassForFoot('left', { mirrorX: false, soles: bothLeftHalf }) ===
+      'marker-outside-right',
+    '兩腳同在左半：畫面較右的左腳→右外側'
+  );
+
+  const bothRightHalf = {
+    left: { x: 0.72 },
+    right: { x: 0.78 },
+  };
+  assert(
+    footMarkerOutsideClassForFoot('left', { mirrorX: false, soles: bothRightHalf }) ===
+      'marker-outside-left',
+    '兩腳同在右半：方向仍相反'
   );
   assert(
-    footMarkerOutsideClassFromVideoNorm(0.2, true) === 'marker-outside-right',
-    '鏡像後左側腳底在畫面右→標記右外側'
+    footMarkerOutsideClassForFoot('right', { mirrorX: false, soles: bothRightHalf }) ===
+      'marker-outside-right',
+    '兩腳同在右半：右腳在右→右外側'
+  );
+
+  assert(
+    footMarkerOutsideClassFallback('right', false) === 'marker-outside-left',
+    '面對鏡頭非鏡像：右腳標記往畫面左'
   );
   assert(
-    footMarkerOutsideClassFromVideoNorm(0.8, true) === 'marker-outside-left',
-    '鏡像後右側腳底在畫面左→標記左外側'
+    footMarkerOutsideClassFallback('left', false) === 'marker-outside-right',
+    '面對鏡頭非鏡像：左腳標記往畫面右'
   );
-  console.log('OK 腳邊標記：左右色 class 與外側方向（含鏡像）');
+  assert(
+    footMarkerOutsideClassFallback('right', true) === 'marker-outside-right',
+    '鏡像：右腳標記往畫面右'
+  );
+  assert(
+    footMarkerOutsideClassFallback('left', true) === 'marker-outside-left',
+    '鏡像：左腳標記往畫面左'
+  );
+
+  assert(
+    footMarkerOutsideClassForFoot('right', {
+      mirrorX: false,
+      soles: { right: { x: 0.5 } },
+    }) === 'marker-outside-left',
+    '僅右腳點：退回解剖＋鏡像 fallback'
+  );
+  assert(
+    footMarkerOutsideClassForFoot('left', {
+      mirrorX: true,
+      soles: { left: { x: 0.4 } },
+    }) === 'marker-outside-left',
+    '僅左腳點鏡像：左腳 fallback'
+  );
+  console.log('OK 腳邊標記：解剖外側方向（雙腳／單腳 fallback／鏡像）');
 }
 
 function testMarkerDomSlotFrontRear() {
