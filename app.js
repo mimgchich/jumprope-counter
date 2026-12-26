@@ -5,11 +5,24 @@ import {
   parseSensitivityText,
   DEFAULT_SENSITIVITY,
   JUDGE,
-} from './judge.js?v=20261226-5';
+} from './judge.js?v=20261226-6';
 
 const STORAGE_SENS = 'jumprope-sensitivity-v1';
 const STORAGE_RECORDS = 'jumprope-records-v1';
 const STORAGE_CAMERA_FACING = 'jumprope-camera-facing-v1';
+
+const RECORDING_DB_NAME = 'jumprope-recordings-v1';
+const RECORDING_STORE_NAME = 'recordings';
+const MAX_SAVED_RECORDINGS = 5;
+const RECORDING_IDB_UNAVAILABLE_MSG =
+  '此瀏覽器無法使用 IndexedDB 保留錄影，僅能在本次工作階段回放；計數結果不受影響。';
+
+let recordingDbPromise = null;
+const recordingStorage = {
+  mode: 'unknown',
+  savedList: [],
+  previewUrls: new Map(),
+};
 
 const POSE_NOSE = 0;
 
@@ -720,6 +733,279 @@ function formatExamRecordingFilename(durationSec, rightCount, mime) {
   return `jumprope-${date}-${time}-${durationSec}s-right${rightCount}.${ext}`;
 }
 
+function formatSavedRecordingLabel(meta) {
+  const d = new Date(meta.createdAt);
+  const pad = (n) => String(n).padStart(2, '0');
+  const when = `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${when} · ${meta.durationSec} 秒 · 右腳 ${meta.rightCount} 次`;
+}
+
+function openRecordingDb() {
+  if (!('indexedDB' in globalThis)) return Promise.resolve(null);
+  if (!recordingDbPromise) {
+    recordingDbPromise = new Promise((resolve) => {
+      try {
+        const req = indexedDB.open(RECORDING_DB_NAME, 1);
+        req.onerror = () => resolve(null);
+        req.onblocked = () => resolve(null);
+        req.onupgradeneeded = (ev) => {
+          const db = ev.target.result;
+          if (!db.objectStoreNames.contains(RECORDING_STORE_NAME)) {
+            const store = db.createObjectStore(RECORDING_STORE_NAME, { keyPath: 'id' });
+            store.createIndex('createdAt', 'createdAt', { unique: false });
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+  return recordingDbPromise;
+}
+
+function idbRequest(req) {
+  return new Promise((resolve, reject) => {
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('IndexedDB request failed'));
+  });
+}
+
+function idbTxComplete(tx) {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('IndexedDB transaction failed'));
+    tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'));
+  });
+}
+
+async function initRecordingStorage() {
+  const db = await openRecordingDb();
+  if (!db) {
+    recordingStorage.mode = 'unavailable';
+    return false;
+  }
+  recordingStorage.mode = 'idb';
+  return true;
+}
+
+async function listRecordingsFromIdb() {
+  const db = await openRecordingDb();
+  if (!db) return [];
+  const tx = db.transaction(RECORDING_STORE_NAME, 'readonly');
+  const raw = await idbRequest(tx.objectStore(RECORDING_STORE_NAME).getAll());
+  return raw
+    .map(({ id, createdAt, durationSec, rightCount, filename, mime }) => ({
+      id,
+      createdAt,
+      durationSec,
+      rightCount,
+      filename,
+      mime,
+    }))
+    .sort((a, b) => b.createdAt - a.createdAt);
+}
+
+async function pruneRecordingsInIdb(db) {
+  const tx = db.transaction(RECORDING_STORE_NAME, 'readwrite');
+  const store = tx.objectStore(RECORDING_STORE_NAME);
+  const all = await idbRequest(store.getAll());
+  if (all.length <= MAX_SAVED_RECORDINGS) {
+    await idbTxComplete(tx);
+    return;
+  }
+  all.sort((a, b) => a.createdAt - b.createdAt);
+  const excess = all.length - MAX_SAVED_RECORDINGS;
+  for (let i = 0; i < excess; i++) {
+    store.delete(all[i].id);
+  }
+  await idbTxComplete(tx);
+}
+
+async function saveExamRecordingToIdb(blob, result) {
+  if (recordingStorage.mode !== 'idb' || !blob?.size) return false;
+  const mime = state.examRecordingMime || blob.type || 'video/webm';
+  const entry = {
+    id: Date.now(),
+    createdAt: Date.now(),
+    durationSec: state.durationSec,
+    rightCount: result.rightSuccessCount,
+    mime,
+    filename: formatExamRecordingFilename(
+      state.durationSec,
+      result.rightSuccessCount,
+      mime
+    ),
+    blob,
+  };
+  const db = await openRecordingDb();
+  if (!db) {
+    recordingStorage.mode = 'unavailable';
+    return false;
+  }
+  try {
+    const tx = db.transaction(RECORDING_STORE_NAME, 'readwrite');
+    tx.objectStore(RECORDING_STORE_NAME).put(entry);
+    await idbTxComplete(tx);
+    await pruneRecordingsInIdb(db);
+    return true;
+  } catch {
+    recordingStorage.mode = 'unavailable';
+    return false;
+  }
+}
+
+async function getRecordingBlobFromIdb(id) {
+  const db = await openRecordingDb();
+  if (!db) return null;
+  try {
+    const tx = db.transaction(RECORDING_STORE_NAME, 'readonly');
+    const row = await idbRequest(tx.objectStore(RECORDING_STORE_NAME).get(id));
+    return row?.blob || null;
+  } catch {
+    return null;
+  }
+}
+
+async function clearAllSavedRecordingsInIdb() {
+  const db = await openRecordingDb();
+  if (!db) return false;
+  try {
+    const tx = db.transaction(RECORDING_STORE_NAME, 'readwrite');
+    tx.objectStore(RECORDING_STORE_NAME).clear();
+    await idbTxComplete(tx);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function revokeSavedPreviewUrls() {
+  for (const url of recordingStorage.previewUrls.values()) {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+    }
+  }
+  recordingStorage.previewUrls.clear();
+  document.querySelectorAll('.saved-recordings-card [data-role="preview"]').forEach((v) => {
+    v.removeAttribute('src');
+    v.load();
+  });
+  document.querySelectorAll('.saved-recordings-card [data-role="preview-wrap"]').forEach((w) => {
+    w.classList.add('hidden');
+  });
+}
+
+function syncSavedRecordingsIdbNotice() {
+  const show =
+    recordingStorage.mode === 'unavailable' ? RECORDING_IDB_UNAVAILABLE_MSG : '';
+  document.querySelectorAll('.saved-recordings-card [data-role="idb-notice"]').forEach((el) => {
+    if (show) {
+      el.textContent = show;
+      el.classList.remove('hidden');
+    } else {
+      el.textContent = '';
+      el.classList.add('hidden');
+    }
+  });
+}
+
+function renderSavedRecordingsListHtml(list) {
+  if (!list.length) {
+    return '<p class="muted saved-recordings-empty">尚無保留錄影。完成攝影機測驗後會自動保留最近 5 次。</p>';
+  }
+  return list
+    .map(
+      (meta) => `
+    <div class="saved-recording-item" data-id="${meta.id}">
+      <div class="saved-recording-meta">${formatSavedRecordingLabel(meta)}</div>
+      <div class="saved-recording-actions">
+        <button type="button" class="btn btn-secondary btn-saved-play" data-id="${meta.id}">回放</button>
+        <button type="button" class="btn btn-secondary btn-saved-download" data-id="${meta.id}">下載</button>
+      </div>
+    </div>`
+    )
+    .join('');
+}
+
+async function refreshSavedRecordingsUi() {
+  if (recordingStorage.mode === 'idb') {
+    recordingStorage.savedList = await listRecordingsFromIdb();
+  } else {
+    recordingStorage.savedList = [];
+  }
+  const html = renderSavedRecordingsListHtml(recordingStorage.savedList);
+  document.querySelectorAll('.saved-recordings-card [data-role="list"]').forEach((el) => {
+    el.innerHTML = html;
+  });
+  syncSavedRecordingsIdbNotice();
+}
+
+async function playSavedRecording(id, cardEl) {
+  const meta = recordingStorage.savedList.find((m) => m.id === id);
+  if (!meta) return;
+  const blob = await getRecordingBlobFromIdb(id);
+  if (!blob) return;
+  const prev = recordingStorage.previewUrls.get(id);
+  if (prev) {
+    URL.revokeObjectURL(prev);
+    recordingStorage.previewUrls.delete(id);
+  }
+  const url = URL.createObjectURL(blob);
+  recordingStorage.previewUrls.set(id, url);
+  const wrap = cardEl?.querySelector('[data-role="preview-wrap"]');
+  const video = cardEl?.querySelector('[data-role="preview"]');
+  if (!wrap || !video) return;
+  video.src = url;
+  wrap.classList.remove('hidden');
+  video.play().catch(() => {});
+}
+
+async function downloadSavedRecording(id) {
+  const meta = recordingStorage.savedList.find((m) => m.id === id);
+  if (!meta) return;
+  const blob = await getRecordingBlobFromIdb(id);
+  if (!blob) return;
+  downloadBlob(blob, meta.filename || `jumprope-recording-${id}.webm`);
+}
+
+async function clearSavedRecordingsWithConfirm() {
+  if (
+    !confirm(
+      '確定要清除本機保留的全部測驗錄影嗎？此動作無法復原（不影響成績紀錄與靈敏度設定）。'
+    )
+  ) {
+    return;
+  }
+  revokeSavedPreviewUrls();
+  if (recordingStorage.mode === 'idb') {
+    await clearAllSavedRecordingsInIdb();
+  }
+  await refreshSavedRecordingsUi();
+}
+
+function bindSavedRecordingsUi() {
+  document.querySelectorAll('.saved-recordings-card').forEach((card) => {
+    const list = card.querySelector('[data-role="list"]');
+    const clearBtn = card.querySelector('[data-role="clear"]');
+    if (list) {
+      list.addEventListener('click', async (e) => {
+        const playBtn = e.target.closest('.btn-saved-play');
+        const dlBtn = e.target.closest('.btn-saved-download');
+        if (playBtn?.dataset.id) {
+          await playSavedRecording(Number(playBtn.dataset.id), card);
+        } else if (dlBtn?.dataset.id) {
+          await downloadSavedRecording(Number(dlBtn.dataset.id));
+        }
+      });
+    }
+    if (clearBtn) {
+      clearBtn.onclick = () => clearSavedRecordingsWithConfirm();
+    }
+  });
+}
+
 function releaseExamRecording() {
   if (state.examRecordingUrl) {
     URL.revokeObjectURL(state.examRecordingUrl);
@@ -994,7 +1280,7 @@ function startExam() {
 }
 
 async function finalizeExamSession() {
-  await stopExamRecording();
+  const blob = await stopExamRecording();
   const filtered = state.landmarkBuffer.filter((f) => f.t <= state.durationSec);
   const result = runAnalysisOnBuffer(filtered);
   updateExamHud(result);
@@ -1003,6 +1289,13 @@ async function finalizeExamSession() {
   $('resultRight').textContent = result.rightSuccessCount;
   $('resultLeft').textContent = result.leftReferenceCount;
   updateExamRecordingUi(result);
+  if (blob) {
+    const saved = await saveExamRecordingToIdb(blob, result);
+    if (!saved && recordingStorage.mode === 'unavailable') {
+      syncSavedRecordingsIdbNotice();
+    }
+    await refreshSavedRecordingsUi();
+  }
   $('examResultCard').classList.remove('hidden');
   const camStatus = $('cameraStatus');
   camStatus.textContent = '測驗已結束。預覽保留供確認站位；可查看下方結果與錄影回放。';
@@ -1914,12 +2207,15 @@ function bindUi() {
   };
 }
 
-function init() {
+async function init() {
   initAppVersionUi();
   loadSensitivity();
   loadCameraFacing();
   syncCameraFacingChips();
   bindUi();
+  bindSavedRecordingsUi();
+  await initRecordingStorage();
+  await refreshSavedRecordingsUi();
   renderRecords();
 }
 

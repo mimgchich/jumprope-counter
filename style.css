@@ -290,6 +290,62 @@ input[type="range"] {
   object-fit: contain;
 }
 
+.saved-recordings-note {
+  font-size: 0.85rem;
+  margin: 0 0 10px;
+}
+
+.saved-recordings-empty {
+  margin: 0 0 12px;
+  font-size: 0.9rem;
+}
+
+.saved-recordings-idb-notice {
+  margin-bottom: 10px;
+}
+
+.saved-recording-item {
+  padding: 10px 0;
+  border-top: 1px solid #334155;
+}
+
+.saved-recording-item:first-child {
+  border-top: none;
+  padding-top: 0;
+}
+
+.saved-recording-meta {
+  font-size: 0.9rem;
+  margin-bottom: 8px;
+  line-height: 1.4;
+}
+
+.saved-recording-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.saved-recording-actions .btn {
+  flex: 1 1 auto;
+  min-width: 5.5rem;
+}
+
+.video-wrap.saved-replay-wrap {
+  aspect-ratio: 3/4;
+  max-height: 40vh;
+  margin: 10px 0;
+}
+
+.video-wrap.saved-replay-wrap video {
+  object-fit: contain;
+}
+
+.btn-clear-saved-recordings {
+  width: 100%;
+  margin-top: 8px;
+}
+
 .video-wrap.exam-preview-wrap canvas {
   position: absolute;
   left: 0;
