@@ -288,6 +288,42 @@ input[type="range"] {
 
 .video-wrap.exam-replay-wrap video {
   object-fit: contain;
+  position: relative;
+  z-index: 1;
+}
+
+.exam-replay-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+}
+
+.exam-replay-timeline-notice {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: calc(52px + env(safe-area-inset-bottom, 0px));
+  margin: 0;
+  padding: 8px 10px;
+  z-index: 5;
+  text-align: center;
+  font-size: clamp(0.78rem, 3.5vw, 0.9rem);
+  line-height: 1.35;
+  color: #fde68a;
+  background: rgba(0, 0, 0, 0.72);
+  border-radius: 8px;
+  text-shadow: none;
+}
+
+.exam-replay-timeline-notice.hidden {
+  display: none;
+}
+
+.video-wrap.saved-replay-wrap video {
+  object-fit: contain;
+  position: relative;
+  z-index: 1;
 }
 
 .saved-recordings-note {
@@ -341,10 +377,6 @@ input[type="range"] {
   aspect-ratio: 3/4;
   max-height: 40vh;
   margin: 10px 0;
-}
-
-.video-wrap.saved-replay-wrap video {
-  object-fit: contain;
 }
 
 .btn-clear-saved-recordings {

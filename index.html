@@ -1,8 +1,8 @@
 <!DOCTYPE html>
 <html
     lang="zh-Hant"
-    data-app-version="20261226-15"
-    data-app-version-label="未知救援版（12/26）"
+    data-app-version="20261226-16"
+    data-app-version-label="回放同步次數版（12/26）"
     data-app-updated="2026-12-26"
   >
   <head>
@@ -12,7 +12,7 @@
       content="width=device-width, initial-scale=1, viewport-fit=cover"
     />
     <title>跳繩計算</title>
-    <link rel="stylesheet" href="style.css?v=20261226-15" />
+    <link rel="stylesheet" href="style.css?v=20261226-16" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link
       href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;600;700&display=swap"
@@ -98,12 +98,24 @@
         <div class="card saved-recordings-card" id="savedRecordingsCardQuiz">
           <h2>本機保留錄影</h2>
           <p class="muted saved-recordings-note">
-            錄影保留在本機瀏覽器（IndexedDB），不會上傳。清除瀏覽器「網站資料」也會一併刪除；重要影片請先下載保存。僅保留最近 5 次測驗錄影。
+            錄影保留在本機瀏覽器（IndexedDB），不會上傳。清除瀏覽器「網站資料」也會一併刪除；重要影片請先下載保存。僅保留最近 5 次測驗錄影。新錄影回放會同步顯示次數；舊錄影未保存時間軸則無法同步。
           </p>
           <p class="status saved-recordings-idb-notice hidden" data-role="idb-notice"></p>
           <div class="saved-recordings-list" data-role="list"></div>
           <div class="video-wrap saved-replay-wrap hidden" data-role="preview-wrap">
             <video data-role="preview" controls playsinline></video>
+            <div class="exam-replay-overlay" data-replay-overlay aria-hidden="true">
+              <div class="exam-live-top-counts hidden" data-role="replay-top">
+                <span data-role="replay-top-right">右腳 0</span>
+                <span class="exam-live-top-sep" aria-hidden="true">｜</span>
+                <span data-role="replay-top-left">左腳 0</span>
+              </div>
+              <div class="exam-foot-markers hidden" data-role="replay-foot-markers">
+                <div class="exam-foot-marker exam-foot-marker-screen-left" data-role="marker-screen-left"></div>
+                <div class="exam-foot-marker exam-foot-marker-screen-right" data-role="marker-screen-right"></div>
+              </div>
+              <p class="exam-replay-timeline-notice hidden" data-role="no-timeline"></p>
+            </div>
           </div>
           <button type="button" class="btn btn-secondary btn-clear-saved-recordings" data-role="clear">
             清除保留錄影
@@ -132,8 +144,8 @@
               <span id="examTopLeftCount">左腳 0</span>
             </div>
             <div id="examFootMarkers" class="exam-foot-markers hidden" aria-hidden="true">
-              <div class="exam-foot-marker exam-foot-marker-screen-left" id="examFootMarkerScreenLeft"></div>
-              <div class="exam-foot-marker exam-foot-marker-screen-right" id="examFootMarkerScreenRight"></div>
+              <div class="exam-foot-marker exam-foot-marker-screen-left" id="examFootMarkerScreenLeft" data-role="marker-screen-left"></div>
+              <div class="exam-foot-marker exam-foot-marker-screen-right" id="examFootMarkerScreenRight" data-role="marker-screen-right"></div>
             </div>
             <div id="examPhaseOverlay" class="exam-phase-overlay hidden" aria-live="assertive">
               <p id="examPhaseText" class="exam-phase-text"></p>
@@ -172,9 +184,21 @@
           <h2>測驗結果</h2>
           <p>右腳（計分）：<strong id="examResultRight">0</strong></p>
           <p>左腳（參考）：<strong id="examResultLeft">0</strong></p>
-          <p class="muted exam-recording-note">錄影自倒數「開始」後起算（不含就定位與開場倒數），便於對照計數起點。</p>
+          <p class="muted exam-recording-note">錄影自倒數「開始」後起算（不含就定位與開場倒數），便於對照計數起點。新錄影回放會同步顯示次數。</p>
           <div class="video-wrap exam-replay-wrap hidden" id="examRecordingSection">
             <video id="examReplayVideo" controls playsinline></video>
+            <div class="exam-replay-overlay" data-replay-overlay aria-hidden="true">
+              <div class="exam-live-top-counts hidden" data-role="replay-top">
+                <span data-role="replay-top-right">右腳 0</span>
+                <span class="exam-live-top-sep" aria-hidden="true">｜</span>
+                <span data-role="replay-top-left">左腳 0</span>
+              </div>
+              <div class="exam-foot-markers hidden" data-role="replay-foot-markers">
+                <div class="exam-foot-marker exam-foot-marker-screen-left" data-role="marker-screen-left"></div>
+                <div class="exam-foot-marker exam-foot-marker-screen-right" data-role="marker-screen-right"></div>
+              </div>
+              <p class="exam-replay-timeline-notice hidden" data-role="no-timeline"></p>
+            </div>
           </div>
           <p id="examRecordingNotice" class="status hidden"></p>
           <button type="button" class="btn btn-secondary hidden" id="btnDownloadExamRecording">
@@ -191,12 +215,24 @@
         <div class="card saved-recordings-card" id="savedRecordingsCardExam">
           <h2>本機保留錄影</h2>
           <p class="muted saved-recordings-note">
-            錄影保留在本機瀏覽器（IndexedDB），不會上傳。清除瀏覽器「網站資料」也會一併刪除；重要影片請先下載保存。僅保留最近 5 次測驗錄影。
+            錄影保留在本機瀏覽器（IndexedDB），不會上傳。清除瀏覽器「網站資料」也會一併刪除；重要影片請先下載保存。僅保留最近 5 次測驗錄影。新錄影回放會同步顯示次數；舊錄影未保存時間軸則無法同步。
           </p>
           <p class="status saved-recordings-idb-notice hidden" data-role="idb-notice"></p>
           <div class="saved-recordings-list" data-role="list"></div>
           <div class="video-wrap saved-replay-wrap hidden" data-role="preview-wrap">
             <video data-role="preview" controls playsinline></video>
+            <div class="exam-replay-overlay" data-replay-overlay aria-hidden="true">
+              <div class="exam-live-top-counts hidden" data-role="replay-top">
+                <span data-role="replay-top-right">右腳 0</span>
+                <span class="exam-live-top-sep" aria-hidden="true">｜</span>
+                <span data-role="replay-top-left">左腳 0</span>
+              </div>
+              <div class="exam-foot-markers hidden" data-role="replay-foot-markers">
+                <div class="exam-foot-marker exam-foot-marker-screen-left" data-role="marker-screen-left"></div>
+                <div class="exam-foot-marker exam-foot-marker-screen-right" data-role="marker-screen-right"></div>
+              </div>
+              <p class="exam-replay-timeline-notice hidden" data-role="no-timeline"></p>
+            </div>
           </div>
           <button type="button" class="btn btn-secondary btn-clear-saved-recordings" data-role="clear">
             清除保留錄影
@@ -300,6 +336,7 @@
             <li>上傳影片預設分析整支；可勾選限制測驗秒數。手機錄影備援仍只算前 N 秒。</li>
             <li>影片分析可調方向；自動偵測若「不旋轉」站正分數 ≥ 0.55 則鎖定不旋轉。</li>
             <li>人工檢驗可修正事件並匯出 JSON/CSV 診斷（不含影片與姓名）。</li>
+            <li>測驗保留錄影回放會依時間軸同步顯示右／左腳累積次數；舊版未保存時間軸的錄影僅能播放影片。</li>
           </ul>
         </div>
       </section>
@@ -311,6 +348,6 @@
       <button type="button" data-panel="help">使用說明</button>
     </nav>
 
-    <script type="module" src="app.js?v=20261226-15"></script>
+    <script type="module" src="app.js?v=20261226-16"></script>
   </body>
 </html>

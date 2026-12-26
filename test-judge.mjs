@@ -5,6 +5,9 @@ import {
   parseSensitivityText,
   smoothRadiusForTimes,
   DEFAULT_SENSITIVITY,
+  computeReplayOverlayFromEvents,
+  markerDomSlotForAnatomicalFoot,
+  recordingHasSavedTimeline,
 } from './judge.js';
 
 function assert(cond, msg) {
@@ -393,6 +396,121 @@ function testExamTimeWindowExcludesOutside() {
   console.log('OK 測驗時間窗（開始前／停後不計）');
 }
 
+function testRecordingHasSavedTimelineBoundary() {
+  assert(!recordingHasSavedTimeline(null), 'null 為舊版未保存');
+  assert(!recordingHasSavedTimeline(undefined), 'undefined 為舊版未保存');
+  assert(recordingHasSavedTimeline([]), '空陣列為已保存時間軸（零事件）');
+  assert(
+    recordingHasSavedTimeline([{ time: 0, foot: 'right', judgment: JUDGE.SUCCESS }]),
+    '有事件亦為已保存'
+  );
+  console.log('OK 錄影時間軸邊界：僅陣列視為已保存');
+}
+
+function testReplayOverlayBeforeStart() {
+  const r = computeReplayOverlayFromEvents([], 0);
+  assert(r.rightSuccessCount === 0, '開始前右腳應 0');
+  assert(r.leftReferenceCount === 0, '開始前左腳應 0');
+  assert(r.markers.left.kind === 'empty' && r.markers.right.kind === 'empty', '腳邊應空白');
+  console.log('OK 回放覆蓋層：開始前 0/0 空白');
+}
+
+function testReplayOverlaySuccessAccum() {
+  const events = [
+    { time: 0.5, foot: 'right', judgment: JUDGE.SUCCESS },
+    { time: 1.0, foot: 'left', judgment: JUDGE.SUCCESS },
+    { time: 1.5, foot: 'right', judgment: JUDGE.SUCCESS },
+  ];
+  const r = computeReplayOverlayFromEvents(events, 2);
+  assert(r.rightSuccessCount === 2, `右腳應 2，得 ${r.rightSuccessCount}`);
+  assert(r.leftReferenceCount === 1, `左腳應 1，得 ${r.leftReferenceCount}`);
+  assert(r.markers.right.kind === 'success' && r.markers.right.count === 2, '右腳邊應顯示 2');
+  assert(r.markers.left.kind === 'success' && r.markers.left.count === 1, '左腳邊應顯示 1');
+  console.log('OK 回放覆蓋層：成功累積');
+}
+
+function testReplayOverlayStuck() {
+  const events = [{ time: 0.8, foot: 'left', judgment: JUDGE.STUCK }];
+  const r = computeReplayOverlayFromEvents(events, 1);
+  assert(r.markers.left.kind === 'stuck', '左腳卡繩應 stuck');
+  assert(r.markers.right.kind === 'empty', '右腳無事件應空白');
+  console.log('OK 回放覆蓋層：卡繩 ✖');
+}
+
+function testReplayOverlayRecoverAfterStuck() {
+  const events = [
+    { time: 0.5, foot: 'right', judgment: JUDGE.STUCK },
+    { time: 1.0, foot: 'right', judgment: JUDGE.SUCCESS },
+  ];
+  const r = computeReplayOverlayFromEvents(events, 1.2);
+  assert(r.rightSuccessCount === 1, '卡繩後成功應累積 1');
+  assert(r.markers.right.kind === 'success' && r.markers.right.count === 1, '腳邊應恢復次數');
+  console.log('OK 回放覆蓋層：卡繩後成功恢復次數');
+}
+
+function testReplayOverlaySeekBackward() {
+  const events = [
+    { time: 0.4, foot: 'right', judgment: JUDGE.SUCCESS },
+    { time: 0.8, foot: 'right', judgment: JUDGE.SUCCESS },
+    { time: 1.2, foot: 'left', judgment: JUDGE.SUCCESS },
+  ];
+  const atEnd = computeReplayOverlayFromEvents(events, 2);
+  const seekBack = computeReplayOverlayFromEvents(events, 0.5);
+  assert(atEnd.rightSuccessCount === 2, '結尾右腳 2');
+  assert(seekBack.rightSuccessCount === 1, `往回 seek 右腳應 1，得 ${seekBack.rightSuccessCount}`);
+  assert(seekBack.markers.left.kind === 'empty', 'seek 回早於左腳事件應空白');
+  console.log('OK 回放覆蓋層：seek 往回重算');
+}
+
+function testReplayOverlayUnknownGrayNoCover() {
+  const events = [
+    { time: 0.5, foot: 'right', judgment: JUDGE.SUCCESS },
+    { time: 0.9, foot: 'right', judgment: JUDGE.UNKNOWN },
+    { time: 1.1, foot: 'right', judgment: JUDGE.GRAY },
+    { time: 1.3, foot: 'right', judgment: JUDGE.RESTART_PREP },
+  ];
+  const r = computeReplayOverlayFromEvents(events, 2);
+  assert(r.rightSuccessCount === 1, '僅一筆成功計分');
+  assert(r.markers.right.kind === 'success' && r.markers.right.count === 1, 'unknown/gray 不覆蓋腳邊');
+  console.log('OK 回放覆蓋層：unknown/gray 不覆蓋');
+}
+
+function testReplayOverlayFeetSeparate() {
+  const events = [
+    { time: 0.5, foot: 'left', judgment: JUDGE.STUCK },
+    { time: 0.6, foot: 'right', judgment: JUDGE.SUCCESS },
+  ];
+  const r = computeReplayOverlayFromEvents(events, 1);
+  assert(r.markers.left.kind === 'stuck', '左 ✖');
+  assert(r.markers.right.kind === 'success', '右成功');
+  assert(r.leftReferenceCount === 0, '左卡繩不計成功');
+  console.log('OK 回放覆蓋層：左右腳分開');
+}
+
+function testReplayOverlayUnsortedAndBoundary() {
+  const events = [
+    { time: 1.0, foot: 'right', judgment: JUDGE.SUCCESS },
+    { time: 0.5, foot: 'right', judgment: JUDGE.SUCCESS },
+  ];
+  const exact = computeReplayOverlayFromEvents(events, 1.0);
+  const before = computeReplayOverlayFromEvents(events, 0.99);
+  assert(exact.rightSuccessCount === 2, 'time 等於 currentTime 應計入');
+  assert(before.rightSuccessCount === 1, '略早於 1.0 應只有一筆');
+  console.log('OK 回放覆蓋層：未排序與邊界 time');
+}
+
+function testMarkerDomSlotFrontRear() {
+  assert(
+    markerDomSlotForAnatomicalFoot('left', true) === 'screenRight',
+    '前鏡頭解剖左→畫面右槽'
+  );
+  assert(
+    markerDomSlotForAnatomicalFoot('right', false) === 'screenRight',
+    '後鏡頭解剖右→畫面右槽'
+  );
+  console.log('OK 腳邊標記左右槽位（前／後鏡頭語意）');
+}
+
 function testFirstJumpCounts() {
   const frames = [];
   const dt = 1 / 30;
@@ -435,6 +553,16 @@ function run() {
   testIsolatedUnknownNoRescue();
   testIsolatedStuckNoRescue();
   testExamTimeWindowExcludesOutside();
+  testRecordingHasSavedTimelineBoundary();
+  testReplayOverlayBeforeStart();
+  testReplayOverlaySuccessAccum();
+  testReplayOverlayStuck();
+  testReplayOverlayRecoverAfterStuck();
+  testReplayOverlaySeekBackward();
+  testReplayOverlayUnknownGrayNoCover();
+  testReplayOverlayFeetSeparate();
+  testReplayOverlayUnsortedAndBoundary();
+  testMarkerDomSlotFrontRear();
   testFirstJumpCounts();
   if (process.exitCode === 1) {
     console.error('部分測試失敗');

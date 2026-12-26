@@ -5,7 +5,11 @@ import {
   parseSensitivityText,
   DEFAULT_SENSITIVITY,
   JUDGE,
-} from './judge.js?v=20261226-15';
+  slimTimelineEvents,
+  recordingHasSavedTimeline,
+  computeReplayOverlayFromEvents,
+  markerDomSlotForAnatomicalFoot,
+} from './judge.js?v=20261226-16';
 
 const STORAGE_SENS = 'jumprope-sensitivity-v1';
 const STORAGE_RECORDS = 'jumprope-records-v1';
@@ -16,6 +20,8 @@ const RECORDING_STORE_NAME = 'recordings';
 const MAX_SAVED_RECORDINGS = 5;
 const RECORDING_IDB_UNAVAILABLE_MSG =
   '此瀏覽器無法使用 IndexedDB 保留錄影，僅能在本次工作階段回放；計數結果不受影響。';
+const REPLAY_NO_TIMELINE_MSG =
+  '此錄影為舊版，未保存次數時間軸，無法同步顯示次數。';
 
 let recordingDbPromise = null;
 const recordingStorage = {
@@ -170,6 +176,8 @@ const state = {
   examRecordingBlob: null,
   examRecordingUrl: null,
   examRecordingMime: null,
+  examRecordingTimeline: null,
+  examRecordingCameraFacing: null,
   recordingError: null,
   examRunning: false,
   landmarkBuffer: [],
@@ -739,15 +747,139 @@ function resetExamPreviewOverlays() {
   }
 }
 
-function examFootMarkerElForAnatomicalFoot(foot) {
-  const leftEl = $('examFootMarkerScreenLeft');
-  const rightEl = $('examFootMarkerScreenRight');
+function footMarkerElInContainer(container, foot, mirrorPreviewX) {
+  if (!container) return null;
+  const leftEl = container.querySelector('[data-role="marker-screen-left"]');
+  const rightEl = container.querySelector('[data-role="marker-screen-right"]');
   if (!leftEl || !rightEl) return null;
-  const mirror = examPreviewMirrorX();
-  if (foot === 'left') {
-    return mirror ? rightEl : leftEl;
+  const slot = markerDomSlotForAnatomicalFoot(foot, mirrorPreviewX);
+  return slot === 'screenRight' ? rightEl : leftEl;
+}
+
+function examFootMarkerElForAnatomicalFoot(foot) {
+  const wrap = $('examFootMarkers');
+  return footMarkerElInContainer(wrap, foot, examPreviewMirrorX());
+}
+
+const replaySyncByVideo = new WeakMap();
+
+function replayOverlayRootForVideo(video) {
+  return video?.closest('.video-wrap')?.querySelector('[data-replay-overlay]') || null;
+}
+
+function resetReplayOverlayDom(video) {
+  const overlay = replayOverlayRootForVideo(video);
+  if (!overlay) return;
+  overlay.querySelector('[data-role="replay-top"]')?.classList.add('hidden');
+  overlay.querySelector('[data-role="replay-foot-markers"]')?.classList.add('hidden');
+  const topRight = overlay.querySelector('[data-role="replay-top-right"]');
+  const topLeft = overlay.querySelector('[data-role="replay-top-left"]');
+  if (topRight) topRight.textContent = '右腳 0';
+  if (topLeft) topLeft.textContent = '左腳 0';
+  for (const el of overlay.querySelectorAll('[data-role="marker-screen-left"], [data-role="marker-screen-right"]')) {
+    el.textContent = '';
+    el.classList.remove('ok', 'fail');
   }
-  return mirror ? leftEl : rightEl;
+  const notice = overlay.querySelector('[data-role="no-timeline"]');
+  if (notice) {
+    notice.textContent = '';
+    notice.classList.add('hidden');
+  }
+}
+
+function detachReplayTimelineSync(video) {
+  const ctrl = replaySyncByVideo.get(video);
+  if (!ctrl) return;
+  for (const [evt, fn] of ctrl.handlers) {
+    video.removeEventListener(evt, fn);
+  }
+  replaySyncByVideo.delete(video);
+  resetReplayOverlayDom(video);
+}
+
+function replayMirrorPreviewX(cameraFacing) {
+  return cameraFacing === 'user';
+}
+
+function applyReplayOverlayToDom(overlay, overlayState, cameraFacing) {
+  if (!overlay || !overlayState) return;
+  const mirror = replayMirrorPreviewX(cameraFacing);
+  const top = overlay.querySelector('[data-role="replay-top"]');
+  const markersWrap = overlay.querySelector('[data-role="replay-foot-markers"]');
+  top?.classList.remove('hidden');
+  markersWrap?.classList.remove('hidden');
+  const topRight = overlay.querySelector('[data-role="replay-top-right"]');
+  const topLeft = overlay.querySelector('[data-role="replay-top-left"]');
+  if (topRight) topRight.textContent = `右腳 ${overlayState.rightSuccessCount}`;
+  if (topLeft) topLeft.textContent = `左腳 ${overlayState.leftReferenceCount}`;
+  for (const foot of ['left', 'right']) {
+    const el = footMarkerElInContainer(markersWrap, foot, mirror);
+    if (!el) continue;
+    const m = overlayState.markers[foot];
+    if (!m || m.kind === 'empty') {
+      el.textContent = '';
+      el.classList.remove('ok', 'fail');
+      continue;
+    }
+    if (m.kind === 'success') {
+      el.textContent = String(m.count);
+      el.classList.add('ok');
+      el.classList.remove('fail');
+    } else if (m.kind === 'stuck') {
+      el.textContent = '✖';
+      el.classList.add('fail');
+      el.classList.remove('ok');
+    }
+  }
+}
+
+function attachReplayTimelineSync(video, { timeline, cameraFacing, hasTimeline }) {
+  if (!video) return;
+  detachReplayTimelineSync(video);
+  const overlay = replayOverlayRootForVideo(video);
+  if (!overlay) return;
+
+  const notice = overlay.querySelector('[data-role="no-timeline"]');
+  if (!hasTimeline) {
+    overlay.querySelector('[data-role="replay-top"]')?.classList.add('hidden');
+    overlay.querySelector('[data-role="replay-foot-markers"]')?.classList.add('hidden');
+    if (notice) {
+      notice.textContent = REPLAY_NO_TIMELINE_MSG;
+      notice.classList.remove('hidden');
+    }
+    return;
+  }
+
+  if (notice) {
+    notice.textContent = '';
+    notice.classList.add('hidden');
+  }
+
+  const facing =
+    cameraFacing === 'user' || cameraFacing === 'environment'
+      ? cameraFacing
+      : 'environment';
+
+  const savedTimeline = Array.isArray(timeline) ? timeline : [];
+
+  const update = () => {
+    const stateUi = computeReplayOverlayFromEvents(savedTimeline, video.currentTime);
+    applyReplayOverlayToDom(overlay, stateUi, facing);
+  };
+
+  const handlers = [
+    ['timeupdate', update],
+    ['seeked', update],
+    ['play', update],
+    ['pause', update],
+    ['ended', update],
+    ['loadedmetadata', update],
+  ];
+  for (const [evt, fn] of handlers) {
+    video.addEventListener(evt, fn);
+  }
+  replaySyncByVideo.set(video, { handlers, timeline: savedTimeline, cameraFacing: facing });
+  update();
 }
 
 function updateExamPreviewOverlays(result) {
@@ -1258,13 +1390,19 @@ async function listRecordingsFromIdb() {
   const tx = db.transaction(RECORDING_STORE_NAME, 'readonly');
   const raw = await idbRequest(tx.objectStore(RECORDING_STORE_NAME).getAll());
   return raw
-    .map(({ id, createdAt, durationSec, rightCount, filename, mime }) => ({
+    .map(({ id, createdAt, durationSec, rightCount, leftCount, filename, mime, timeline, cameraFacing }) => ({
       id,
       createdAt,
       durationSec,
       rightCount,
+      leftCount,
       filename,
       mime,
+      hasTimeline: recordingHasSavedTimeline(timeline),
+      cameraFacing:
+        cameraFacing === 'user' || cameraFacing === 'environment'
+          ? cameraFacing
+          : 'environment',
     }))
     .sort((a, b) => b.createdAt - a.createdAt);
 }
@@ -1293,6 +1431,9 @@ async function saveExamRecordingToIdb(blob, result) {
     createdAt: Date.now(),
     durationSec: state.durationSec,
     rightCount: result.rightSuccessCount,
+    leftCount: result.leftReferenceCount,
+    cameraFacing: state.cameraFacing,
+    timeline: slimTimelineEvents(result.events),
     mime,
     filename: formatExamRecordingFilename(
       state.durationSec,
@@ -1319,12 +1460,16 @@ async function saveExamRecordingToIdb(blob, result) {
 }
 
 async function getRecordingBlobFromIdb(id) {
+  const row = await getRecordingRowFromIdb(id);
+  return row?.blob || null;
+}
+
+async function getRecordingRowFromIdb(id) {
   const db = await openRecordingDb();
   if (!db) return null;
   try {
     const tx = db.transaction(RECORDING_STORE_NAME, 'readonly');
-    const row = await idbRequest(tx.objectStore(RECORDING_STORE_NAME).get(id));
-    return row?.blob || null;
+    return (await idbRequest(tx.objectStore(RECORDING_STORE_NAME).get(id))) || null;
   } catch {
     return null;
   }
@@ -1368,6 +1513,7 @@ function revokeSavedPreviewForId(id) {
   const idStr = String(id);
   document.querySelectorAll('.saved-recordings-card [data-role="preview"]').forEach((v) => {
     if (v.dataset.savedRecordingId !== idStr) return;
+    detachReplayTimelineSync(v);
     v.pause();
     v.removeAttribute('src');
     v.load();
@@ -1385,6 +1531,7 @@ function revokeSavedPreviewUrls() {
   }
   recordingStorage.previewUrls.clear();
   document.querySelectorAll('.saved-recordings-card [data-role="preview"]').forEach((v) => {
+    detachReplayTimelineSync(v);
     v.removeAttribute('src');
     v.load();
   });
@@ -1442,7 +1589,8 @@ async function refreshSavedRecordingsUi() {
 async function playSavedRecording(id, cardEl) {
   const meta = recordingStorage.savedList.find((m) => m.id === id);
   if (!meta) return;
-  const blob = await getRecordingBlobFromIdb(id);
+  const row = await getRecordingRowFromIdb(id);
+  const blob = row?.blob;
   if (!blob) return;
   const prev = recordingStorage.previewUrls.get(id);
   if (prev) {
@@ -1454,9 +1602,16 @@ async function playSavedRecording(id, cardEl) {
   const wrap = cardEl?.querySelector('[data-role="preview-wrap"]');
   const video = cardEl?.querySelector('[data-role="preview"]');
   if (!wrap || !video) return;
+  detachReplayTimelineSync(video);
   video.dataset.savedRecordingId = String(id);
   video.src = url;
   wrap.classList.remove('hidden');
+  const timeline = Array.isArray(row.timeline) ? row.timeline : null;
+  attachReplayTimelineSync(video, {
+    timeline,
+    cameraFacing: row.cameraFacing || meta.cameraFacing || 'environment',
+    hasTimeline: recordingHasSavedTimeline(row.timeline),
+  });
   video.play().catch(() => {});
 }
 
@@ -1532,6 +1687,8 @@ function releaseExamRecording() {
   }
   state.examRecordingBlob = null;
   state.examRecordingMime = null;
+  state.examRecordingTimeline = null;
+  state.examRecordingCameraFacing = null;
   state.recordingError = null;
   state.recorderChunks = [];
   if (state.mediaRecorder && state.mediaRecorder.state !== 'inactive') {
@@ -1543,6 +1700,7 @@ function releaseExamRecording() {
   state.mediaRecorder = null;
   const replay = $('examReplayVideo');
   if (replay) {
+    detachReplayTimelineSync(replay);
     replay.removeAttribute('src');
     replay.load();
   }
@@ -1617,6 +1775,7 @@ function updateExamRecordingUi(result) {
   if (!notice || !section || !replay || !dl) return;
 
   if (state.recordingError) {
+    detachReplayTimelineSync(replay);
     notice.textContent = state.recordingError;
     notice.classList.remove('hidden');
     section.classList.add('hidden');
@@ -1627,6 +1786,12 @@ function updateExamRecordingUi(result) {
     notice.classList.add('hidden');
     section.classList.remove('hidden');
     replay.src = state.examRecordingUrl;
+    attachReplayTimelineSync(replay, {
+      timeline: state.examRecordingTimeline,
+      cameraFacing:
+        state.examRecordingCameraFacing || state.cameraFacing || 'environment',
+      hasTimeline: recordingHasSavedTimeline(state.examRecordingTimeline),
+    });
     dl.classList.remove('hidden');
     dl.dataset.filename = formatExamRecordingFilename(
       state.durationSec,
@@ -1634,6 +1799,7 @@ function updateExamRecordingUi(result) {
       state.examRecordingMime
     );
   } else {
+    detachReplayTimelineSync(replay);
     notice.textContent = '未取得錄影檔，計數結果不受影響。';
     notice.classList.remove('hidden');
     section.classList.add('hidden');
@@ -2036,6 +2202,8 @@ async function finalizeExamSession(mode = 'complete') {
   const blob = await stopExamRecording();
   const filtered = state.landmarkBuffer.filter((f) => f.t <= state.durationSec);
   const result = runAnalysisOnBuffer(filtered, { testStartTime: 0, windowEndSec: state.durationSec });
+  state.examRecordingTimeline = slimTimelineEvents(result.events);
+  state.examRecordingCameraFacing = state.cameraFacing;
   updateExamHud(result);
   $('examResultRight').textContent = result.rightSuccessCount;
   $('examResultLeft').textContent = result.leftReferenceCount;

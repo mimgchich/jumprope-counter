@@ -605,6 +605,80 @@ export function countScoreFromEvents(events) {
   return { rightSuccessCount: right, leftReferenceCount: left };
 }
 
+/** 錄影是否已保存次數時間軸（[]＝已保存但零事件；null/undefined＝舊版未保存） */
+export function recordingHasSavedTimeline(timeline) {
+  return Array.isArray(timeline);
+}
+
+/** 錄影時間軸：僅保留回放同步所需欄位 */
+export function slimTimelineEvents(events) {
+  if (!events?.length) return [];
+  return events.map((e) => {
+    const row = {
+      time: e.time,
+      foot: e.foot,
+      judgment: e.judgment,
+    };
+    if (e.symbol != null) row.symbol = e.symbol;
+    return row;
+  });
+}
+
+/**
+ * 腳邊標記在畫面上的左右槽位（screenLeft = 畫面左側 DOM）。
+ * 即時預覽前鏡頭會鏡像；標記語意依「老師看到的身體左右」對應畫面位置。
+ * 前鏡頭 mirrorPreviewX=true：解剖左腳→畫面右側槽（與鏡像預覽一致；錄影未鏡像時解剖左在畫面右，亦用此映射）。
+ * 後鏡頭 mirrorPreviewX=false：解剖左→畫面左、解剖右→畫面右。
+ */
+export function markerDomSlotForAnatomicalFoot(foot, mirrorPreviewX) {
+  if (foot === 'left') {
+    return mirrorPreviewX ? 'screenRight' : 'screenLeft';
+  }
+  return mirrorPreviewX ? 'screenLeft' : 'screenRight';
+}
+
+const REPLAY_MARKER_EMPTY = { kind: 'empty' };
+
+/**
+ * 依事件時間軸與影片 currentTime 計算回放覆蓋層狀態（可逆、可重算）。
+ * 僅 time <= currentTimeSec 的事件計入；腳邊只反映 SUCCESS / STUCK。
+ */
+export function computeReplayOverlayFromEvents(events, currentTimeSec) {
+  const t = Math.max(0, Number(currentTimeSec) || 0);
+  let rightSuccessCount = 0;
+  let leftReferenceCount = 0;
+  const markers = {
+    left: { ...REPLAY_MARKER_EMPTY },
+    right: { ...REPLAY_MARKER_EMPTY },
+  };
+
+  if (!events?.length) {
+    return { rightSuccessCount, leftReferenceCount, markers };
+  }
+
+  const sorted = [...events].sort((a, b) => a.time - b.time || 0);
+  for (const ev of sorted) {
+    if (ev.time > t) break;
+    if (ev.judgment === JUDGE.SUCCESS) {
+      if (ev.foot === 'right') {
+        rightSuccessCount += 1;
+        markers.right = { kind: 'success', count: rightSuccessCount };
+      } else if (ev.foot === 'left') {
+        leftReferenceCount += 1;
+        markers.left = { kind: 'success', count: leftReferenceCount };
+      }
+    } else if (ev.judgment === JUDGE.STUCK) {
+      if (ev.foot === 'right') {
+        markers.right = { kind: 'stuck' };
+      } else if (ev.foot === 'left') {
+        markers.left = { kind: 'stuck' };
+      }
+    }
+  }
+
+  return { rightSuccessCount, leftReferenceCount, markers };
+}
+
 export function accuracyStats(autoRight, manualRight) {
   if (manualRight == null || manualRight === '') return null;
   const m = Number(manualRight);
