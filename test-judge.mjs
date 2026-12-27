@@ -50,6 +50,11 @@ import {
   canTriggerFrameJudgment,
   resolveTripleJudgmentPersistRight,
   buildMuseDiagnosticPayload,
+  buildMuseRevisionPayload,
+  pairExceedsJudgmentDiscrepancy,
+  assessJudgmentDiscrepancy,
+  formatJudgmentDiscrepancyNotice,
+  JUDGMENT_DISCREPANCY_MIN_ABS,
 } from './judge.js';
 
 function assert(cond, msg) {
@@ -1508,7 +1513,7 @@ function testTripleJudgmentDisplayStates() {
     '無逐格則即時'
   );
   const payload = buildMuseDiagnosticPayload({
-    appVersion: '20261227-13',
+    appVersion: '20261227-14',
     durationSec: 30,
     instantRight: 39,
     frameRight: null,
@@ -1518,6 +1523,82 @@ function testTripleJudgmentDisplayStates() {
   assert(payload.schema === 'jumprope-muse-diagnostic-v1', 'Muse 診斷 schema');
   assert(payload.scores.instantRight === 39, '診斷含即時右腳');
   console.log('OK 三種判定狀態與顯示文案');
+}
+
+function testJudgmentDiscrepancyThresholds() {
+  assert(
+    !pairExceedsJudgmentDiscrepancy(39, 41),
+    `差 2 未達門檻 ${JUDGMENT_DISCREPANCY_MIN_ABS}`
+  );
+  assert(pairExceedsJudgmentDiscrepancy(39, 42), '差 3 達絕對門檻');
+  assert(
+    !pairExceedsJudgmentDiscrepancy(100, 102),
+    '差 2 且比例小未達門檻'
+  );
+  assert(pairExceedsJudgmentDiscrepancy(100, 112), '差 12 / 112 超過 10% 門檻');
+
+  const noMuseLarge = assessJudgmentDiscrepancy({
+    instantRight: 39,
+    frameRight: 45,
+    museState: MUSE_JUDGMENT_STATE.PENDING,
+    context: 'exam',
+  });
+  assert(noMuseLarge.large, '無 Muse 時即時 vs 逐格應判大');
+  assert(noMuseLarge.pairs.length === 1, '無 Muse 僅一組比較');
+
+  const withMuseOk = assessJudgmentDiscrepancy({
+    instantRight: 40,
+    frameRight: 41,
+    museState: MUSE_JUDGMENT_STATE.ANSWERED,
+    museRight: 40,
+    context: 'exam',
+  });
+  assert(!withMuseOk.large, '三種接近應為小差異');
+  assert(withMuseOk.pairs.length === 3, '有 Muse 時三組比較');
+
+  const warnNotice = formatJudgmentDiscrepancyNotice(noMuseLarge, { context: 'exam' });
+  assert(warnNotice.level === 'warn', '大差異為 warn');
+  assert(
+    warnNotice.text.includes('上傳 Muse 修訂'),
+    '大差異提示含修訂按鍵'
+  );
+
+  const videoInfo = formatJudgmentDiscrepancyNotice(
+    assessJudgmentDiscrepancy({
+      frameRight: 40,
+      context: 'video',
+    }),
+    { context: 'video' }
+  );
+  assert(videoInfo.level === 'info', '影片僅逐格時為 info');
+  console.log('OK 判定差異門檻與提示');
+}
+
+function testMuseRevisionPayloadScores() {
+  const revision = buildMuseRevisionPayload({
+    appVersion: '20261227-14',
+    durationSec: 30,
+    instantRight: 39,
+    frameRight: 45,
+    museRight: 40,
+    museState: MUSE_JUDGMENT_STATE.ANSWERED,
+    manualRight: 44,
+    events: [{ time: 1, foot: 'right', judgment: JUDGE.SUCCESS }],
+    source: 'exam',
+    context: 'exam',
+  });
+  assert(revision.schema === 'jumprope-muse-revision-v1', '修訂 schema');
+  assert(revision.request.intent === '請 Muse 修訂判定規則', '修訂意圖');
+  assert(revision.scores.instantRight === 39, '修訂含即時');
+  assert(revision.scores.frameRight === 45, '修訂含逐格');
+  assert(revision.scores.museRight === 40, '修訂含 Muse');
+  assert(revision.scores.manualRight === 44, '修訂含人工');
+  assert(revision.discrepancy.large, '修訂附差異評估');
+  assert(
+    revision.request.scoresSummary.includes('45'),
+    '摘要含逐格次數'
+  );
+  console.log('OK Muse 修訂打包內容');
 }
 
 function assertOverlayUiRightFootOnly(ui, label = '') {
@@ -1652,6 +1733,8 @@ function run() {
   testExamPostRecordFlowStates();
   testOfficialScoreOverridesInstant();
   testTripleJudgmentDisplayStates();
+  testJudgmentDiscrepancyThresholds();
+  testMuseRevisionPayloadScores();
   testOverlayUiRightFootOnly();
   testExamScoreUiRightFootOnly();
   if (process.exitCode === 1) {

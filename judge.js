@@ -974,6 +974,141 @@ export function resolveTripleJudgmentPersistRight({
   return instantRight;
 }
 
+/** 任兩種判定視為「相差較大」：絕對差 ≥3 或相對差 ≥10% */
+export const JUDGMENT_DISCREPANCY_MIN_ABS = 3;
+export const JUDGMENT_DISCREPANCY_MIN_RATIO = 0.1;
+
+export function pairExceedsJudgmentDiscrepancy(
+  a,
+  b,
+  {
+    minAbs = JUDGMENT_DISCREPANCY_MIN_ABS,
+    minRatio = JUDGMENT_DISCREPANCY_MIN_RATIO,
+  } = {}
+) {
+  if (a == null || b == null || !Number.isFinite(a) || !Number.isFinite(b)) {
+    return false;
+  }
+  const diff = Math.abs(a - b);
+  const base = Math.max(a, b, 1);
+  return diff >= minAbs || diff / base >= minRatio;
+}
+
+/** 蒐集可比較的右腳次數（上傳影片無即時）。 */
+export function collectComparableJudgmentRights({
+  instantRight,
+  frameRight,
+  museRight,
+  museState = MUSE_JUDGMENT_STATE.PENDING,
+  context = 'exam',
+} = {}) {
+  const instant =
+    context === 'video'
+      ? null
+      : instantRight != null && Number.isFinite(instantRight)
+        ? instantRight
+        : null;
+  const frame =
+    frameRight != null && Number.isFinite(frameRight) ? frameRight : null;
+  const muse =
+    museState === MUSE_JUDGMENT_STATE.ANSWERED &&
+    museRight != null &&
+    Number.isFinite(museRight)
+      ? museRight
+      : null;
+  return { instant, frame, muse };
+}
+
+/**
+ * 差異評估：無 Muse 回覆時以即時 vs 逐格；有 Muse 則三種兩兩比較。
+ */
+export function assessJudgmentDiscrepancy({
+  instantRight,
+  frameRight,
+  museRight,
+  museState = MUSE_JUDGMENT_STATE.PENDING,
+  context = 'exam',
+} = {}) {
+  const { instant, frame, muse } = collectComparableJudgmentRights({
+    instantRight,
+    frameRight,
+    museRight,
+    museState,
+    context,
+  });
+
+  const pairDefs = [];
+  if (muse != null) {
+    if (instant != null) pairDefs.push(['instant', 'muse', instant, muse]);
+    if (frame != null) pairDefs.push(['frame', 'muse', frame, muse]);
+    if (instant != null && frame != null) {
+      pairDefs.push(['instant', 'frame', instant, frame]);
+    }
+  } else if (instant != null && frame != null) {
+    pairDefs.push(['instant', 'frame', instant, frame]);
+  } else if (frame != null && muse != null) {
+    pairDefs.push(['frame', 'muse', frame, muse]);
+  }
+
+  const pairs = pairDefs.map(([keyA, keyB, a, b]) => {
+    const diff = Math.abs(a - b);
+    const base = Math.max(a, b, 1);
+    const ratio = diff / base;
+    const large = pairExceedsJudgmentDiscrepancy(a, b);
+    return { keyA, keyB, a, b, diff, ratio, large };
+  });
+
+  const large = pairs.some((p) => p.large);
+  return {
+    large,
+    hasComparablePair: pairs.length > 0,
+    scores: { instant, frame, muse },
+    pairs,
+  };
+}
+
+const JUDGMENT_PAIR_LABEL = {
+  instant: '即時',
+  frame: '逐格',
+  muse: 'Muse',
+};
+
+/** 結果區差異提示文案（level: warn | ok | info）。 */
+export function formatJudgmentDiscrepancyNotice(assessment, { context = 'exam' } = {}) {
+  if (!assessment?.hasComparablePair) {
+    if (context === 'video') {
+      return {
+        level: 'info',
+        text:
+          '目前僅有逐格判定。完成 Muse 判定並填入回覆次數後，可比較差異；差距大時建議「上傳 Muse 修訂」。',
+      };
+    }
+    return {
+      level: 'info',
+      text:
+        '完成逐格判定後可比較即時與逐格；若再完成 Muse 對照，差距大時建議「上傳 Muse 修訂」。',
+    };
+  }
+  if (assessment.large) {
+    const detail = assessment.pairs
+      .filter((p) => p.large)
+      .map(
+        (p) =>
+          `${JUDGMENT_PAIR_LABEL[p.keyA]} ${p.a} vs ${JUDGMENT_PAIR_LABEL[p.keyB]} ${p.b}（差 ${p.diff}）`
+      )
+      .join('；');
+    return {
+      level: 'warn',
+      text: `三種判定相差較大，建議按「上傳 Muse 修訂」。${detail ? ` ${detail}。` : ''}`,
+    };
+  }
+  return {
+    level: 'ok',
+    text:
+      '三種判定落差在常見範圍內。若仍覺不準，可按「上傳 Muse 修訂」請 Muse 調整規則；每次修訂後請按「檢查更新」載入新版。',
+  };
+}
+
 export function buildMuseDiagnosticPayload({
   exportedAt,
   appVersion,
@@ -982,6 +1117,8 @@ export function buildMuseDiagnosticPayload({
   sensitivity,
   instantRight,
   frameRight,
+  museRight,
+  manualRight,
   events,
   analyzeMeta,
   source,
@@ -1011,9 +1148,76 @@ export function buildMuseDiagnosticPayload({
     scores: {
       instantRight: instantRight != null ? instantRight : null,
       frameRight: frameRight != null ? frameRight : null,
+      museRight: museRight != null ? museRight : null,
+      manualRight: manualRight != null ? manualRight : null,
     },
     analyzeMeta: analyzeMeta || null,
     events: slimEvents,
+  };
+}
+
+/** Muse 修訂：影片＋診斷＋三種次數與差異說明 */
+export function buildMuseRevisionPayload({
+  exportedAt,
+  appVersion,
+  appVersionLabel,
+  durationSec,
+  sensitivity,
+  instantRight,
+  frameRight,
+  museRight,
+  museState,
+  manualRight,
+  events,
+  analyzeMeta,
+  source,
+  context,
+} = {}) {
+  const discrepancy = assessJudgmentDiscrepancy({
+    instantRight,
+    frameRight,
+    museRight,
+    museState,
+    context: context || source || 'exam',
+  });
+  const base = buildMuseDiagnosticPayload({
+    exportedAt,
+    appVersion,
+    appVersionLabel,
+    durationSec,
+    sensitivity,
+    instantRight,
+    frameRight,
+    museRight,
+    manualRight,
+    events,
+    analyzeMeta,
+    source,
+  });
+  const { instant, frame, muse } = discrepancy.scores;
+  const scoreLines = [
+    instant != null ? `即時判定右腳：${instant} 下` : '即時判定：—',
+    frame != null ? `逐格判定右腳：${frame} 下` : '逐格判定：—',
+    muse != null ? `Muse 判定右腳：${muse} 下` : 'Muse 判定：尚未填入',
+    manualRight != null && Number.isFinite(manualRight)
+      ? `人工對照右腳：${manualRight} 下`
+      : null,
+  ].filter(Boolean);
+
+  return {
+    ...base,
+    schema: 'jumprope-muse-revision-v1',
+    request: {
+      intent: '請 Muse 修訂判定規則',
+      instruction:
+        '請依附檔影片、診斷事件與靈敏度設定，對照下列三種判定次數差異，修訂跳繩成功判定規則（僅右腳成功）。修訂完成後請更新此 GitHub Pages 專案的 judge.js，並提醒使用者按頁面「檢查更新」。',
+      scoresSummary: scoreLines.join('；'),
+    },
+    discrepancy: {
+      large: discrepancy.large,
+      pairs: discrepancy.pairs,
+      scores: discrepancy.scores,
+    },
   };
 }
 

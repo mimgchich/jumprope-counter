@@ -41,7 +41,10 @@ import {
   canTriggerFrameJudgment,
   resolveTripleJudgmentPersistRight,
   buildMuseDiagnosticPayload,
-} from './judge.js?v=20261227-13';
+  buildMuseRevisionPayload,
+  assessJudgmentDiscrepancy,
+  formatJudgmentDiscrepancyNotice,
+} from './judge.js?v=20261227-14';
 
 const STORAGE_SENS = 'jumprope-sensitivity-v1';
 const STORAGE_RECORDS = 'jumprope-records-v1';
@@ -1995,6 +1998,86 @@ function applyExamTripleJudgmentUi() {
     analyzeProgWrap?.classList.add('hidden');
     analyzeStatus?.classList.add('hidden');
   }
+  applyExamJudgmentDiscrepancyRevisionUi();
+}
+
+function parseOptionalManualRightInput(inputId) {
+  const raw = $(inputId)?.value;
+  if (raw === '' || raw == null) return null;
+  const v = Number(raw);
+  return Number.isFinite(v) && v >= 0 ? v : null;
+}
+
+function applyJudgmentDiscrepancyRevisionUi({
+  context,
+  instantRight,
+  frameRight,
+  museRight,
+  museState,
+  noticeId,
+  revisionBtnId,
+  revisionHintId,
+  canRevision,
+}) {
+  const assessment = assessJudgmentDiscrepancy({
+    instantRight,
+    frameRight,
+    museRight,
+    museState,
+    context,
+  });
+  const notice = formatJudgmentDiscrepancyNotice(assessment, { context });
+  const noticeEl = $(noticeId);
+  if (noticeEl) {
+    noticeEl.textContent = notice.text;
+    noticeEl.classList.remove(
+      'judgment-discrepancy-warn',
+      'judgment-discrepancy-ok',
+      'judgment-discrepancy-info'
+    );
+    noticeEl.classList.add(
+      notice.level === 'warn'
+        ? 'judgment-discrepancy-warn'
+        : notice.level === 'ok'
+          ? 'judgment-discrepancy-ok'
+          : 'judgment-discrepancy-info'
+    );
+  }
+  const revisionBtn = $(revisionBtnId);
+  if (revisionBtn) {
+    revisionBtn.disabled = !canRevision;
+    revisionBtn.classList.toggle(
+      'btn-muse-revision-prominent',
+      canRevision && assessment.large
+    );
+  }
+  const revisionHint = $(revisionHintId);
+  if (revisionHint) {
+    revisionHint.textContent = assessment.large
+      ? '差距較大：按下後下載修訂用 JSON、說明文字與影片，一併傳至 Muse 請修訂 judge.js 規則。'
+      : '三種次數差異大或覺得不準時可按；會打包影片、診斷與三種次數請 Muse 修訂規則（約 5–10 分鐘）。';
+  }
+}
+
+function applyExamJudgmentDiscrepancyRevisionUi() {
+  const frameState = getExamFrameJudgmentState();
+  const canRevision =
+    examHasRecordingBlob() || (state.events?.length ?? 0) > 0;
+  applyJudgmentDiscrepancyRevisionUi({
+    context: 'exam',
+    instantRight: state.instantJudgmentRight,
+    frameRight: state.frameJudgmentRight,
+    museRight: state.examMuseRight,
+    museState: state.examMuseState,
+    noticeId: 'examJudgmentDiscrepancyNotice',
+    revisionBtnId: 'btnExamMuseRevision',
+    revisionHintId: 'examMuseRevisionHint',
+    canRevision,
+  });
+  const museRevisionBtn = $('btnExamMuseRevision');
+  if (museRevisionBtn && frameState === FRAME_JUDGMENT_STATE.ANALYZING) {
+    museRevisionBtn.disabled = true;
+  }
 }
 
 function getVideoFrameJudgmentState() {
@@ -2038,9 +2121,26 @@ function applyVideoTripleJudgmentUi() {
     museHint.textContent =
       '按下後下載影片與診斷檔，傳到 Muse 對話即可判定，約 5–10 分鐘回覆。';
   }
+  applyVideoJudgmentDiscrepancyRevisionUi();
 }
 
-async function shareOrDownloadVideoBlob(blob, filename) {
+function applyVideoJudgmentDiscrepancyRevisionUi() {
+  const hasVideo = !!state.videoFile;
+  const canRevision = hasVideo && state.videoFrameJudgmentRight != null;
+  applyJudgmentDiscrepancyRevisionUi({
+    context: 'video',
+    instantRight: null,
+    frameRight: state.videoFrameJudgmentRight,
+    museRight: state.videoMuseRight,
+    museState: state.videoMuseState,
+    noticeId: 'videoJudgmentDiscrepancyNotice',
+    revisionBtnId: 'btnVideoMuseRevision',
+    revisionHintId: 'videoMuseRevisionHint',
+    canRevision,
+  });
+}
+
+async function shareOrDownloadVideoBlob(blob, filename, shareText) {
   if (!blob?.size) return false;
   if (typeof navigator.share === 'function') {
     try {
@@ -2050,7 +2150,7 @@ async function shareOrDownloadVideoBlob(blob, filename) {
         await navigator.share({
           files: [file],
           title: '跳繩測驗影片',
-          text: '請一併附上診斷 JSON 至 Muse 對話',
+          text: shareText || '請一併附上診斷 JSON 至 Muse 對話',
         });
         return true;
       }
@@ -2134,6 +2234,107 @@ async function runMuseJudgmentPrepare(context) {
     applyVideoTripleJudgmentUi();
   }
   $(guideId)?.classList.remove('hidden');
+}
+
+async function runMuseRevisionPrepare(context) {
+  const appMeta = readAppVersionFromRoot();
+  const guideId = context === 'exam' ? 'examMuseRevisionGuide' : 'videoMuseRevisionGuide';
+  const isExam = context === 'exam';
+
+  let videoBlob;
+  let videoName;
+  let instantRight;
+  let frameRight;
+  let museRight;
+  let museState;
+  let manualRight;
+  let events = state.events;
+  let analyzeMeta = state.lastAnalyzeMeta;
+
+  if (isExam) {
+    if (!examHasRecordingBlob() && !state.events?.length) {
+      alert('尚無錄影或診斷資料，請先完成測驗。');
+      return;
+    }
+    videoBlob = state.examRecordingBlob;
+    videoName =
+      $('btnDownloadExamRecording')?.dataset?.filename ||
+      formatExamRecordingFilename(
+        state.durationSec,
+        state.instantJudgmentRight,
+        state.examRecordingMime
+      );
+    instantRight = state.instantJudgmentRight;
+    frameRight = state.frameJudgmentRight;
+    museRight = state.examMuseRight;
+    museState = state.examMuseState;
+    manualRight = parseOptionalManualRightInput('examRevisionManualRight');
+    analyzeMeta = null;
+  } else {
+    if (!state.videoFile) {
+      alert('請先選擇影片並完成分析。');
+      return;
+    }
+    if (state.videoFrameJudgmentRight == null) {
+      alert('請先完成逐格分析，再準備 Muse 修訂檔案。');
+      return;
+    }
+    videoBlob = state.videoFile;
+    videoName = state.videoFile.name || 'jumprope-upload.mp4';
+    instantRight = null;
+    frameRight = state.videoFrameJudgmentRight;
+    museRight = state.videoMuseRight;
+    museState = state.videoMuseState;
+    manualRight = parseOptionalManualRightInput('videoRevisionManualRight');
+  }
+
+  const payload = buildMuseRevisionPayload({
+    appVersion: appMeta.version,
+    appVersionLabel: appMeta.label,
+    durationSec: state.durationSec,
+    sensitivity: state.sensitivity,
+    instantRight,
+    frameRight,
+    museRight,
+    museState,
+    manualRight,
+    events,
+    analyzeMeta,
+    source: isExam ? 'exam' : 'video',
+    context: isExam ? 'exam' : 'video',
+  });
+  const stamp = Date.now();
+  const jsonName = `jumprope-muse-revision-${stamp}.json`;
+  const txtName = `jumprope-muse-revision-${stamp}.txt`;
+  downloadBlob(
+    new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }),
+    jsonName
+  );
+  const txtBody = [
+    payload.request.intent,
+    '',
+    payload.request.scoresSummary,
+    '',
+    payload.request.instruction,
+    '',
+    `診斷 JSON 檔名：${jsonName}`,
+  ].join('\n');
+  downloadBlob(new Blob([txtBody], { type: 'text/plain;charset=utf-8' }), txtName);
+
+  if (videoBlob?.size) {
+    await shareOrDownloadVideoBlob(
+      videoBlob,
+      videoName,
+      '請 Muse 修訂判定規則，並一併附上修訂 JSON 與說明文字'
+    );
+  }
+
+  $(guideId)?.classList.remove('hidden');
+  if (isExam) {
+    applyExamJudgmentDiscrepancyRevisionUi();
+  } else {
+    applyVideoJudgmentDiscrepancyRevisionUi();
+  }
 }
 
 function scheduleExamRepositioningAfterAnalysis(mode = 'complete') {
@@ -2877,6 +3078,9 @@ function beginPositioningPhase() {
   state.examMuseState = MUSE_JUDGMENT_STATE.PENDING;
   state.examMuseRight = null;
   $('examMuseGuide')?.classList.add('hidden');
+  $('examMuseRevisionGuide')?.classList.add('hidden');
+  const examRevManual = $('examRevisionManualRight');
+  if (examRevManual) examRevManual.value = '';
   $('examFrameAnalyzeStatus')?.classList.add('hidden');
   $('examFrameAnalyzeNotice')?.classList.add('hidden');
   $('examFrameAnalyzeProgressWrap')?.classList.add('hidden');
@@ -4296,6 +4500,9 @@ function bindUi() {
     state.videoMuseState = MUSE_JUDGMENT_STATE.PENDING;
     state.videoMuseRight = null;
     $('videoMuseGuide')?.classList.add('hidden');
+    $('videoMuseRevisionGuide')?.classList.add('hidden');
+    const videoRevManual = $('videoRevisionManualRight');
+    if (videoRevManual) videoRevManual.value = '';
     $('btnAnalyzeVideo').disabled = !state.videoFile;
     applyVideoTripleJudgmentUi();
     if (state.videoFile) revokeAnalyzeVideoObjectUrl();
@@ -4373,6 +4580,12 @@ function bindUi() {
     state.examMuseState = MUSE_JUDGMENT_STATE.ANSWERED;
     applyExamTripleJudgmentUi();
   });
+  $('btnExamMuseRevision')?.addEventListener('click', () => {
+    void runMuseRevisionPrepare('exam');
+  });
+  $('examRevisionManualRight')?.addEventListener('input', () => {
+    applyExamJudgmentDiscrepancyRevisionUi();
+  });
 
   $('btnVideoFrameJudgment')?.addEventListener('click', () => {
     if (!state.videoFile) return;
@@ -4390,6 +4603,12 @@ function bindUi() {
     state.videoMuseRight = v;
     state.videoMuseState = MUSE_JUDGMENT_STATE.ANSWERED;
     applyVideoTripleJudgmentUi();
+  });
+  $('btnVideoMuseRevision')?.addEventListener('click', () => {
+    void runMuseRevisionPrepare('video');
+  });
+  $('videoRevisionManualRight')?.addEventListener('input', () => {
+    applyVideoJudgmentDiscrepancyRevisionUi();
   });
   $('btnExportRecordsCsv').onclick = () => {
     const list = loadRecords();

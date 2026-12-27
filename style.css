@@ -893,3 +893,63 @@ nav.bottom-nav button.active {
   padding: 14px 12px;
   font-size: 0.95rem;
 }
+
+.judgment-discrepancy-notice {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 0.88rem;
+  font-weight: 600;
+  line-height: 1.45;
+  border: 1px solid #334155;
+}
+
+.judgment-discrepancy-info {
+  background: #0f172a;
+  color: var(--muted);
+}
+
+.judgment-discrepancy-ok {
+  background: #052e16;
+  color: #bbf7d0;
+  border-color: #166534;
+}
+
+.judgment-discrepancy-warn {
+  background: #450a0a;
+  color: #fecaca;
+  border-color: #b91c1c;
+  font-weight: 700;
+}
+
+.btn-muse-revision {
+  margin-top: 4px;
+}
+
+.btn-muse-revision-prominent {
+  background: linear-gradient(135deg, #ea580c, #c2410c);
+  color: #fff;
+  border: 2px solid #fdba74;
+  font-weight: 800;
+  box-shadow: 0 0 0 2px rgba(234, 88, 12, 0.35);
+}
+
+.btn-muse-revision-prominent:disabled {
+  opacity: 0.55;
+  box-shadow: none;
+}
+
+.muse-revision-manual-row {
+  margin: 8px 0 4px;
+}
+
+.muse-revision-manual-row label {
+  display: block;
+  font-size: 0.84rem;
+  margin-bottom: 6px;
+}
+
+.muse-revision-manual-row input[type="number"] {
+  width: 100%;
+  max-width: 12rem;
+}

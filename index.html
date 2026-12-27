@@ -1,8 +1,8 @@
 <!DOCTYPE html>
 <html
     lang="zh-Hant"
-    data-app-version="20261227-13"
-    data-app-version-label="三種判定版（12/27）"
+    data-app-version="20261227-14"
+    data-app-version-label="Muse 修訂按鍵版（12/27）"
     data-app-updated="2026-12-27"
   >
   <head>
@@ -12,7 +12,7 @@
       content="width=device-width, initial-scale=1, viewport-fit=cover"
     />
     <title>跳繩計算</title>
-    <link rel="stylesheet" href="style.css?v=20261227-13" />
+    <link rel="stylesheet" href="style.css?v=20261227-14" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link
       href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;600;700&display=swap"
@@ -189,6 +189,13 @@
               <p class="triple-judgment-col" id="examMuseJudgment">Muse判定：待傳送</p>
             </div>
           </div>
+          <p
+            class="judgment-discrepancy-notice judgment-discrepancy-info"
+            id="examJudgmentDiscrepancyNotice"
+            role="status"
+          >
+            完成逐格判定後可比較即時與逐格；若再完成 Muse 對照，差距大時建議「上傳 Muse 修訂」。
+          </p>
           <div class="judgment-actions-card">
             <button type="button" class="btn btn-primary" id="btnExamFrameJudgment" disabled>
               逐格判定
@@ -227,6 +234,30 @@
                   <button type="button" class="btn btn-secondary" id="btnExamApplyMuseReply">更新 Muse 判定</button>
                 </div>
               </div>
+            </div>
+            <button type="button" class="btn btn-secondary btn-muse-revision" id="btnExamMuseRevision" disabled>
+              上傳 Muse 修訂
+            </button>
+            <p class="muted judgment-btn-hint" id="examMuseRevisionHint">
+              三種次數差異大或覺得不準時可按；會打包影片、診斷與三種次數請 Muse 修訂規則（約 5–10 分鐘）。
+            </p>
+            <div class="muse-revision-manual-row">
+              <label for="examRevisionManualRight">人工右腳次數（選填，修訂對照）</label>
+              <input
+                type="number"
+                id="examRevisionManualRight"
+                min="0"
+                step="1"
+                placeholder="教師現場計數"
+              />
+            </div>
+            <div class="muse-guide hidden" id="examMuseRevisionGuide">
+              <p class="status ok"><strong>Muse 修訂步驟</strong></p>
+              <ol class="muse-steps">
+                <li>確認已下載<strong>錄影影片</strong>、<strong>修訂 JSON</strong>與<strong>說明文字</strong>。</li>
+                <li>開啟 Muse 對話，附上影片與兩個檔案，請 Muse<strong>修訂判定規則</strong>（僅右腳）。</li>
+                <li>修訂完成並更新 GitHub Pages 後，回到本頁按「檢查更新」載入新版，再測一次會越來越準。</li>
+              </ol>
             </div>
           </div>
           <p class="muted exam-recording-note">
@@ -341,6 +372,13 @@
               <p class="triple-judgment-col" id="videoMuseJudgment">Muse判定：待傳送</p>
             </div>
           </div>
+          <p
+            class="judgment-discrepancy-notice judgment-discrepancy-info"
+            id="videoJudgmentDiscrepancyNotice"
+            role="status"
+          >
+            目前僅有逐格判定。完成 Muse 判定並填入回覆次數後，可比較差異；差距大時建議「上傳 Muse 修訂」。
+          </p>
           <p id="resultRight" class="hidden" aria-hidden="true">0</p>
           <p id="resultAnalyzeMeta" class="status muted"></p>
           <div class="judgment-actions-card">
@@ -374,6 +412,30 @@
                   <button type="button" class="btn btn-secondary" id="btnVideoApplyMuseReply">更新 Muse 判定</button>
                 </div>
               </div>
+            </div>
+            <button type="button" class="btn btn-secondary btn-muse-revision" id="btnVideoMuseRevision" disabled>
+              上傳 Muse 修訂
+            </button>
+            <p class="muted judgment-btn-hint" id="videoMuseRevisionHint">
+              三種次數差異大或覺得不準時可按；會打包影片、診斷與三種次數請 Muse 修訂規則（約 5–10 分鐘）。
+            </p>
+            <div class="muse-revision-manual-row">
+              <label for="videoRevisionManualRight">人工右腳次數（選填，修訂對照）</label>
+              <input
+                type="number"
+                id="videoRevisionManualRight"
+                min="0"
+                step="1"
+                placeholder="教師現場計數"
+              />
+            </div>
+            <div class="muse-guide hidden" id="videoMuseRevisionGuide">
+              <p class="status ok"><strong>Muse 修訂步驟</strong></p>
+              <ol class="muse-steps">
+                <li>確認已下載<strong>影片</strong>、<strong>修訂 JSON</strong>與<strong>說明文字</strong>。</li>
+                <li>開啟 Muse 對話附上檔案，請 Muse<strong>修訂判定規則</strong>（僅右腳）。</li>
+                <li>規則更新後按「檢查更新」再分析，越測越準。</li>
+              </ol>
             </div>
           </div>
           <button type="button" class="btn btn-secondary" id="btnManualReview">
@@ -434,6 +496,7 @@
             <li>上傳影片預設分析整支；可勾選限制測驗秒數。手機錄影備援仍只算前 N 秒。</li>
             <li>影片分析可調方向；自動偵測若「不旋轉」站正分數 ≥ 0.55 則鎖定不旋轉。</li>
             <li>攝影測驗結束顯示<strong>即時判定</strong>並語音報結果；<strong>逐格判定</strong>須按鈕觸發；<strong>Muse 判定</strong>須自行下載影片與診斷 JSON 傳至 Muse（靜態頁無法自動上傳或回傳）。</li>
+            <li>若即時、逐格與 Muse 次數相差較大，請用<strong>上傳 Muse 修訂</strong>打包影片、修訂 JSON 與三種次數；Muse 修訂 <code>judge.js</code> 後，請按頁面<strong>檢查更新</strong>載入新版，反覆測試會越來越準。</li>
             <li>人工檢驗可修正事件並匯出 JSON/CSV 診斷（不含影片與姓名）。</li>
             <li>測驗與回放／分析預覽會在影片上方同步語音字幕；錄影字幕自「開始」起（不含就定位與開場倒數），即時測驗畫面則含完整開場。舊版未保存時間軸或字幕軸的錄影僅能播放影片。</li>
           </ul>
@@ -447,6 +510,6 @@
       <button type="button" data-panel="help">使用說明</button>
     </nav>
 
-    <script type="module" src="app.js?v=20261227-13"></script>
+    <script type="module" src="app.js?v=20261227-14"></script>
   </body>
 </html>
