@@ -26,7 +26,7 @@ import {
   footMarkerOutsideClassForFoot,
   FOOT_MARKER_OUTSIDE_CLASSES,
   applyFootMarkerToElement,
-} from './judge.js?v=20261227-8';
+} from './judge.js?v=20261227-9';
 
 const STORAGE_SENS = 'jumprope-sensitivity-v1';
 const STORAGE_RECORDS = 'jumprope-records-v1';

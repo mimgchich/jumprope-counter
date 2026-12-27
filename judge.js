@@ -104,7 +104,9 @@ export function smoothRadiusForTimes(times, halfWindowSec = SMOOTH_HALF_WINDOW_S
   if (dt <= 1 / 28) {
     return Math.max(2, Math.min(r, 4));
   }
-  return Math.max(0, Math.min(r, 4));
+  // 稀疏取樣（手機播放分析約 15fps）至少平滑 1 格：
+  // 半徑 0 會把失敗後跨腳/重啟踏步的假峰值判成成功（51 vs 49）。
+  return Math.max(1, Math.min(r, 4));
 }
 
 function smooth(values, radius = 2) {
@@ -528,8 +530,50 @@ export function analyzeJumpSequence(frames, options = {}) {
     didSimultaneousFix = true;
   }
 
-  const RESCUE_NEIGHBOR_MAX_SEC = 0.42;
+  const RESCUE_NEIGHBOR_MAX_SEC = 0.35;
+  const RESCUE_NEIGHBOR_SPAN_MAX_SEC = 0.65;
+  const RESCUE_DISRUPTION_EXCLUSION_SEC = 0.85;
   const RESCUE_LIFT_FACTOR = 0.75;
+
+  function isIsolatedMisjudgmentNote(note) {
+    if (!note) return true;
+    if (note === '手腕未吻合' || note === '信心不足' || note === '兩腳特徵都弱') {
+      return true;
+    }
+    return false;
+  }
+
+  function isRhythmDisruptionMarker(ev) {
+    if (!ev) return false;
+    if (ev.judgment === JUDGE.RESTART_PREP) return true;
+    const n = ev.note || '';
+    if (n === '重啟預備跳') return true;
+    if (/左腳卡繩|右腳卡繩|節奏中斷卡繩|右腳卡繩後不計/.test(n)) return true;
+    return false;
+  }
+
+  function nearRhythmDisruption(i) {
+    const t = events[i].time;
+    for (let j = 0; j < events.length; j++) {
+      if (j === i) continue;
+      if (Math.abs(events[j].time - t) > RESCUE_DISRUPTION_EXCLUSION_SEC) continue;
+      if (isRhythmDisruptionMarker(events[j])) return true;
+    }
+    return false;
+  }
+
+  function rhythmContinuityAnchor(idx, foot) {
+    const anchor = events[idx];
+    if (!anchor || anchor.foot !== foot) return false;
+    if (anchor.judgment === JUDGE.SUCCESS) return true;
+    if (
+      (anchor.judgment === JUDGE.STUCK || anchor.judgment === JUDGE.UNKNOWN) &&
+      isIsolatedMisjudgmentNote(anchor.note)
+    ) {
+      return true;
+    }
+    return false;
+  }
 
   function sandwichedByOtherFootSuccess(i) {
     const e = events[i];
@@ -541,7 +585,13 @@ export function analyzeJumpSequence(frames, options = {}) {
     if (next.judgment !== JUDGE.SUCCESS || next.foot !== otherFoot) return false;
     if (e.time - prev.time > RESCUE_NEIGHBOR_MAX_SEC) return false;
     if (next.time - e.time > RESCUE_NEIGHBOR_MAX_SEC) return false;
+    if (next.time - prev.time > RESCUE_NEIGHBOR_SPAN_MAX_SEC) return false;
     return true;
+  }
+
+  function hasAlternationContinuity(i) {
+    const foot = events[i].foot;
+    return rhythmContinuityAnchor(i - 2, foot) && rhythmContinuityAnchor(i + 2, foot);
   }
 
   function meetsRescueLiftAndConf(e) {
@@ -563,8 +613,11 @@ export function analyzeJumpSequence(frames, options = {}) {
   for (let i = 0; i < events.length; i++) {
     const e = events[i];
     if (e.judgment !== JUDGE.STUCK && e.judgment !== JUDGE.UNKNOWN) continue;
+    if (!isIsolatedMisjudgmentNote(e.note)) continue;
+    if (nearRhythmDisruption(i)) continue;
     if (!meetsRescueLiftAndConf(e)) continue;
     if (!sandwichedByOtherFootSuccess(i)) continue;
+    if (!hasAlternationContinuity(i)) continue;
     applyRhythmRescue(i);
     didRescue = true;
   }

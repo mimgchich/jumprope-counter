@@ -304,6 +304,7 @@ function testFps15vs30Counts() {
   const rad15 = smoothRadiusForTimes(f15.map((x) => x.t));
   const rad30 = smoothRadiusForTimes(f30.map((x) => x.t));
   assert(rad15 <= rad30, '15fps 平滑半徑不應大於 30fps');
+  assert(rad15 >= 1, '15fps 稀疏取樣平滑半徑至少 1，避免跨腳假峰值');
   console.log(
     `OK 30fps/15fps 計數一致趨勢（30=${r30.rightSuccessCount} 15=${r15.rightSuccessCount} 半徑=${rad30}/${rad15}）`
   );
@@ -330,10 +331,14 @@ function testSliderScaleLift() {
   console.log('OK 抬腳門檻滑桿縮放');
 }
 
+/** 救援鄰居總跨度 <=0.65 秒，合成節奏需約半週期 0.32 秒（快於舊 1.25Hz） */
+const RESCUE_TEST_HALF_PERIOD_SEC = 0.32;
+const RESCUE_TEST_HZ = 1 / (2 * RESCUE_TEST_HALF_PERIOD_SEC);
+
 function testSystematicRightPhaseRescue() {
   const frames = [];
   const dt = 1 / 30;
-  const hz = 1.25;
+  const hz = RESCUE_TEST_HZ;
   let phase = 0;
   for (let t = 0; t <= 8; t += dt) {
     phase += Math.PI * 2 * hz * dt;
@@ -366,10 +371,9 @@ function testSystematicRightPhaseRescue() {
 }
 
 function testIsolatedUnknownRescue() {
-  const highLiftSens = { liftThresholdPct: 0.08 };
   const frames = [];
   const dt = 1 / 30;
-  const hz = 1.25;
+  const hz = RESCUE_TEST_HZ;
   let phase = 0;
   for (let t = 0; t <= 6; t += dt) {
     phase += Math.PI * 2 * hz * dt;
@@ -377,22 +381,21 @@ function testIsolatedUnknownRescue() {
     const leftLift = Math.max(0, Math.sin(phase + Math.PI)) * 0.08;
     let wristAmp = 0.04;
     const wristPhase = phase * 2;
-    if (t >= 2.2 && t < 2.65 && Math.sin(phase) > 0.3) {
+    if (t >= 1.95 && t < 2.25 && Math.sin(phase) > 0.3) {
       wristAmp = 0.003;
     }
     frames.push(synthFrame(t, { leftLift, rightLift, wristPhase, wristAmp }));
   }
   const r = analyzeJumpSequence(frames, {
     windowEndSec: 6,
-    sensitivity: highLiftSens,
   });
   const rescued = r.events.filter(
     (e) =>
       e.foot === 'right' &&
       e.judgment === JUDGE.SUCCESS &&
       e.note === '交替節奏吻合' &&
-      e.time >= 2.4 &&
-      e.time <= 2.8
+      e.time >= 1.95 &&
+      e.time <= 2.15
   );
   assert(rescued.length === 1, `孤立 unknown 應救援 1 筆，得 ${rescued.length}`);
   assert(
@@ -441,7 +444,7 @@ function testIsolatedUnknownNoRescue() {
   const prev = r.events[idx - 1];
   const next = r.events[idx + 1];
   assert(
-    next?.foot === u.foot || next.time - u.time > 0.42,
+    next?.foot === u.foot || next.time - u.time > 0.35,
     '測試應為後鄰同腳或間隔過長'
   );
   assert(
@@ -454,7 +457,7 @@ function testIsolatedUnknownNoRescue() {
 function framesBriefRightStuckWristBad(tEnd = 2.95) {
   const frames = [];
   const dt = 1 / 30;
-  const hz = 1.25;
+  const hz = RESCUE_TEST_HZ;
   let phase = 0;
   for (let t = 0; t <= 8; t += dt) {
     phase += Math.PI * 2 * hz * dt;
@@ -489,8 +492,8 @@ function testIsolatedOneStuckSandwichedRescue() {
     '應由左腳成功前後夾住'
   );
   assert(
-    rescued[0].time - prev.time <= 0.42 && next.time - rescued[0].time <= 0.42,
-    '鄰居間隔應 <= 0.42 秒'
+    rescued[0].time - prev.time <= 0.35 && next.time - rescued[0].time <= 0.35,
+    '鄰居間隔應 <= 0.35 秒'
   );
   assert(
     rescued[0].time >= 2.4 && rescued[0].time <= 2.8,
@@ -502,7 +505,7 @@ function testIsolatedOneStuckSandwichedRescue() {
 function testTwoIsolatedStuckSandwichedRescue() {
   const frames = [];
   const dt = 1 / 30;
-  const hz = 1.25;
+  const hz = RESCUE_TEST_HZ;
   let phase = 0;
   for (let t = 0; t <= 8; t += dt) {
     phase += Math.PI * 2 * hz * dt;
@@ -529,6 +532,63 @@ function testTwoIsolatedStuckSandwichedRescue() {
     `救援時刻應落在兩段窗內，得 ${times.map((x) => x.toFixed(2)).join(', ')}`
   );
   console.log('OK 2 筆卡繩夾住救援');
+}
+
+function testRestartVicinityNoRhythmRescue() {
+  const frames = [];
+  const dt = 1 / 30;
+  let phase = 0;
+  const hz = RESCUE_TEST_HZ;
+  for (let t = 0; t <= 12; t += dt) {
+    phase += Math.PI * 2 * hz * dt;
+    let rightLift = Math.max(0, Math.sin(phase)) * 0.08;
+    let leftLift = Math.max(0, Math.sin(phase + Math.PI)) * 0.08;
+    let wristAmp = 0.04;
+    const wristPhase = phase * 2;
+    if (t >= 4 && t < 5.5) {
+      rightLift = 0;
+      leftLift = 0;
+      wristAmp = 0.0005;
+    }
+    if (t >= 5.5 && t < 6.3) {
+      wristAmp = 0.001;
+    }
+    frames.push(synthFrame(t, { leftLift, rightLift, wristPhase, wristAmp }));
+  }
+  const r = analyzeJumpSequence(frames, { windowEndSec: 12 });
+  const rescuedNearRestart = r.events.filter(
+    (e) => e.note === '交替節奏吻合' && e.time >= 4.5 && e.time <= 7
+  );
+  assert(
+    rescuedNearRestart.length === 0,
+    `重啟附近不應節奏救援，得 ${rescuedNearRestart.length} 筆`
+  );
+  console.log('OK 重啟附近不節奏救援');
+}
+
+function testWideRhythmSandwichNoRescue() {
+  const frames = [];
+  const dt = 1 / 30;
+  const hz = 1.25;
+  let phase = 0;
+  for (let t = 0; t <= 4; t += dt) {
+    phase += Math.PI * 2 * hz * dt;
+    const rightLift = Math.max(0, Math.sin(phase)) * 0.08;
+    let wristAmp = 0.04;
+    const wristPhase = phase * 2;
+    if (Math.sin(phase) > 0.65) {
+      wristAmp = 0.004;
+    }
+    const leftLift = Math.max(0, Math.sin(phase + Math.PI)) * 0.08;
+    frames.push(synthFrame(t, { leftLift, rightLift, wristPhase, wristAmp }));
+  }
+  const r = analyzeJumpSequence(frames, { windowEndSec: 4 });
+  const rescued = r.events.filter((e) => e.note === '交替節奏吻合');
+  assert(
+    rescued.length === 0,
+    `寬鬆夾住（約 0.4 秒半週期）不應救援，得 ${rescued.length} 筆`
+  );
+  console.log('OK 寬鬆節奏夾住不救援');
 }
 
 function testTrueStuckNeighborIntervalNoRescue() {
@@ -559,7 +619,7 @@ function testTrueStuckNeighborIntervalNoRescue() {
     if (!prev || !next) return true;
     if (prev.judgment !== JUDGE.SUCCESS || prev.foot !== 'left') return true;
     if (next.judgment !== JUDGE.SUCCESS || next.foot !== 'left') return true;
-    if (e.time - prev.time > 0.42 || next.time - e.time > 0.42) return true;
+    if (e.time - prev.time > 0.35 || next.time - e.time > 0.35) return true;
     return false;
   });
   assert(notSandwichRescuable, '應存在不符合夾住救援條件之卡繩');
@@ -1187,6 +1247,8 @@ function run() {
   testIsolatedOneStuckSandwichedRescue();
   testRescueBacktrackOverlayTopMarkerSync();
   testTwoIsolatedStuckSandwichedRescue();
+  testRestartVicinityNoRhythmRescue();
+  testWideRhythmSandwichNoRescue();
   testTrueStuckNeighborIntervalNoRescue();
   testSimultaneousLandingNoRhythmRescue();
   testExamTimeWindowExcludesOutside();
