@@ -476,11 +476,11 @@ input[type="range"] {
 }
 
 #examTopRightCount,
-#examTopLeftCount {
+.exam-live-top-counts [data-role='replay-top-right'] {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 46%;
+  max-width: min(92%, 14rem);
 }
 
 .exam-foot-markers {

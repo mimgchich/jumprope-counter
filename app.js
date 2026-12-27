@@ -34,7 +34,8 @@ import {
   formatVideoSampleProgressStatus,
   EXAM_POST_RECORD_PHASE,
   resolveExamPostRecordScores,
-} from './judge.js?v=20261227-11';
+  overlayStateForUiDisplay,
+} from './judge.js?v=20261227-12';
 
 const STORAGE_SENS = 'jumprope-sensitivity-v1';
 const STORAGE_RECORDS = 'jumprope-records-v1';
@@ -742,7 +743,6 @@ function resetExamFlowUi() {
   setExamPhaseOverlay('');
   $('countdownDisplay').textContent = '—';
   $('rightCountDisplay').textContent = '0';
-  $('leftCountDisplay').textContent = '0';
   $('lastJudgeDisplay').textContent = '—';
   resetExamPreviewOverlays();
   setLiveExamSubtitle(null);
@@ -864,26 +864,31 @@ function resetExamPreviewOverlays() {
   top?.classList.add('hidden');
   setLiveExamSubtitle(null);
   const topRight = $('examTopRightCount');
-  const topLeft = $('examTopLeftCount');
   if (topRight) topRight.textContent = '右腳 0';
-  if (topLeft) topLeft.textContent = '左腳 0';
-  applyTopCountFootColorClasses(topRight, topLeft);
+  applyTopCountFootColorClass(topRight);
   $('examFootMarkers')?.classList.add('hidden');
   setFootMarkersLayoutMode($('examFootMarkers'), false);
-  for (const id of ['examFootMarkerScreenLeft', 'examFootMarkerScreenRight']) {
-    applyFootMarkerToElement($(id), { kind: 'empty' });
-  }
+  clearLeftFootMarkerSlot($('examFootMarkers'));
+  applyFootMarkerToElement($('examFootMarkerScreenRight'), { kind: 'empty' });
 }
 
-function applyTopCountFootColorClasses(rightEl, leftEl) {
-  if (rightEl) {
-    rightEl.classList.add('top-count-foot-right');
-    rightEl.classList.remove('top-count-foot-left');
-  }
-  if (leftEl) {
-    leftEl.classList.add('top-count-foot-left');
-    leftEl.classList.remove('top-count-foot-right');
-  }
+function applyTopCountFootColorClass(rightEl) {
+  if (!rightEl) return;
+  rightEl.classList.add('top-count-foot-right');
+  rightEl.classList.remove('top-count-foot-left');
+}
+
+function clearLeftFootMarkerSlot(markersWrap) {
+  const leftEl = markersWrap?.querySelector('[data-role="marker-screen-left"]');
+  if (leftEl) applyFootMarkerToElement(leftEl, { kind: 'empty' });
+}
+
+function applyRightFootOverlayMarkers(markersWrap, overlayState, mirror) {
+  const ui = overlayStateForUiDisplay(overlayState);
+  clearLeftFootMarkerSlot(markersWrap);
+  const rightEl = footMarkerElInContainer(markersWrap, 'right', mirror);
+  if (rightEl) applyFootMarkerToElement(rightEl, ui.markers.right, 'right');
+  return ui;
 }
 
 function footMarkerElInContainer(container, foot, mirrorPreviewX) {
@@ -912,15 +917,13 @@ function resetReplayOverlayDom(video) {
   overlay.querySelector('[data-role="replay-top"]')?.classList.add('hidden');
   overlay.querySelector('[data-role="replay-foot-markers"]')?.classList.add('hidden');
   const topRight = overlay.querySelector('[data-role="replay-top-right"]');
-  const topLeft = overlay.querySelector('[data-role="replay-top-left"]');
   if (topRight) topRight.textContent = '右腳 0';
-  if (topLeft) topLeft.textContent = '左腳 0';
-  applyTopCountFootColorClasses(topRight, topLeft);
+  applyTopCountFootColorClass(topRight);
   const markersWrap = overlay.querySelector('[data-role="replay-foot-markers"]');
   setFootMarkersLayoutMode(markersWrap, false);
-  for (const el of overlay.querySelectorAll('[data-role="marker-screen-left"], [data-role="marker-screen-right"]')) {
-    applyFootMarkerToElement(el, { kind: 'empty' });
-  }
+  clearLeftFootMarkerSlot(markersWrap);
+  const rightSlot = markersWrap?.querySelector('[data-role="marker-screen-right"]');
+  if (rightSlot) applyFootMarkerToElement(rightSlot, { kind: 'empty' });
   const notice = overlay.querySelector('[data-role="no-timeline"]');
   if (notice) {
     notice.textContent = '';
@@ -964,18 +967,14 @@ function applyReplayOverlayToDom(overlay, overlayState, cameraFacing, positionin
   top?.classList.remove('hidden');
   markersWrap?.classList.remove('hidden');
   const topRight = overlay.querySelector('[data-role="replay-top-right"]');
-  const topLeft = overlay.querySelector('[data-role="replay-top-left"]');
-  if (topRight) topRight.textContent = `右腳 ${overlayState.rightSuccessCount}`;
-  if (topLeft) topLeft.textContent = `左腳 ${overlayState.leftReferenceCount}`;
-  applyTopCountFootColorClasses(topRight, topLeft);
-  for (const foot of ['left', 'right']) {
-    const el = footMarkerElInContainer(markersWrap, foot, mirror);
-    if (!el) continue;
-    applyFootMarkerToElement(el, overlayState.markers[foot], foot);
+  const ui = applyRightFootOverlayMarkers(markersWrap, overlayState, mirror);
+  if (topRight) {
+    topRight.textContent = ui.topLine;
+    applyTopCountFootColorClass(topRight);
   }
   const video = overlay.closest('.video-wrap')?.querySelector('video');
   const metrics = video ? videoWrapContainMetrics(video) : null;
-  applyFootMarkerPositions(markersWrap, overlayState, mirror, metrics, {
+  applyFootMarkerPositions(markersWrap, ui, mirror, metrics, {
     ankleTrajectory: positioning.ankleTrajectory,
     frameBuffer: positioning.frameBuffer,
     timeSec: positioning.timeSec ?? 0,
@@ -1095,23 +1094,18 @@ function updateExamPreviewOverlays(result) {
 
   const top = $('examLiveTopCounts');
   const topRight = $('examTopRightCount');
-  const topLeft = $('examTopLeftCount');
-  if (top && topRight && topLeft) {
+  if (top && topRight) {
     top.classList.remove('hidden');
-    topRight.textContent = `右腳 ${overlayState.rightSuccessCount}`;
-    topLeft.textContent = `左腳 ${overlayState.leftReferenceCount}`;
-    applyTopCountFootColorClasses(topRight, topLeft);
+    const ui = overlayStateForUiDisplay(overlayState);
+    topRight.textContent = ui.topLine;
+    applyTopCountFootColorClass(topRight);
   }
 
   const markersWrap = $('examFootMarkers');
   if (markersWrap) {
     markersWrap.classList.remove('hidden');
     const mirror = examPreviewMirrorX();
-    for (const foot of ['left', 'right']) {
-      const el = footMarkerElInContainer(markersWrap, foot, mirror);
-      if (!el) continue;
-      applyFootMarkerToElement(el, overlayState.markers[foot], foot);
-    }
+    applyRightFootOverlayMarkers(markersWrap, overlayState, mirror);
   }
 
   positionLiveExamFootMarkers(lastExamOverlayLandmarks);
@@ -1127,17 +1121,20 @@ function positionLiveExamFootMarkers(landmarks) {
   const t = state.landmarkBuffer.length
     ? state.landmarkBuffer[state.landmarkBuffer.length - 1].t
     : 0;
-  const overlayState = computeReplayOverlayFromEvents(partial.events, t + 0.001);
+  const overlayState = overlayStateForUiDisplay(
+    computeReplayOverlayFromEvents(partial.events, t + 0.001)
+  );
   setFootMarkersLayoutMode(markersWrap, false);
   const soles = soleFromLandmarks(landmarks, 0.35);
-  for (const foot of ['left', 'right']) {
-    const el = footMarkerElInContainer(markersWrap, foot, mirror);
-    const m = overlayState.markers[foot];
-    if (!el || !m || m.kind === 'empty') continue;
-    const p = soles[foot];
-    if (!p) continue;
-    positionFootMarkerEl(el, foot, p.x, p.y, metrics.layout, metrics.cw, metrics.ch, mirror, soles);
+  const el = footMarkerElInContainer(markersWrap, 'right', mirror);
+  const m = overlayState.markers.right;
+  if (el && m && m.kind !== 'empty') {
+    const p = soles.right;
+    if (p) {
+      positionFootMarkerEl(el, 'right', p.x, p.y, metrics.layout, metrics.cw, metrics.ch, mirror, soles);
+    }
   }
+  clearLeftFootMarkerSlot(markersWrap);
   clampFootMarkersInWrap(markersWrap);
 }
 
@@ -1145,13 +1142,10 @@ function showExamPreviewOverlaysForCounting() {
   $('examLiveTopCounts')?.classList.remove('hidden');
   $('examFootMarkers')?.classList.remove('hidden');
   const topRight = $('examTopRightCount');
-  const topLeft = $('examTopLeftCount');
   if (topRight) topRight.textContent = '右腳 0';
-  if (topLeft) topLeft.textContent = '左腳 0';
-  applyTopCountFootColorClasses(topRight, topLeft);
-  for (const id of ['examFootMarkerScreenLeft', 'examFootMarkerScreenRight']) {
-    applyFootMarkerToElement($(id), { kind: 'empty' });
-  }
+  applyTopCountFootColorClass(topRight);
+  clearLeftFootMarkerSlot($('examFootMarkers'));
+  applyFootMarkerToElement($('examFootMarkerScreenRight'), { kind: 'empty' });
 }
 
 const MODEL_FULL_URL =
@@ -1539,8 +1533,7 @@ function drawExamPoseOverlay(ctx, landmarks, layout) {
 
   const r = Math.max(5, layout.scale * 6);
   const markers = [
-    { idx: 28, color: '#22c55e', label: '右腳' },
-    { idx: 27, color: '#fbbf24', label: '左腳' },
+    { idx: 28, color: '#ffc04d', label: '右腳' },
     { idx: 16, color: '#a78bfa', label: '右手' },
     { idx: 15, color: '#f472b6', label: '左手' },
   ];
@@ -1916,20 +1909,16 @@ async function updateExamRecordingAnalysisInIdb(
 
 function applyExamPostRecordScoreUi(resolved) {
   const instantRight = $('examInstantRight');
-  const instantLeft = $('examInstantLeft');
   const officialLine = $('examOfficialScoreLine');
   const analyzeStatus = $('examFrameAnalyzeStatus');
   const analyzeNotice = $('examFrameAnalyzeNotice');
   const analyzeProgWrap = $('examFrameAnalyzeProgressWrap');
   if (instantRight) instantRight.textContent = resolved.instantRight;
-  if (instantLeft) instantLeft.textContent = resolved.instantLeft;
   if (officialLine) {
     officialLine.classList.toggle('hidden', !resolved.showOfficial);
   }
   $('examResultRight').textContent = resolved.displayRight;
-  $('examResultLeft').textContent = resolved.displayLeft;
   $('resultRight').textContent = resolved.displayRight;
-  $('resultLeft').textContent = resolved.displayLeft;
   if (resolved.analyzing) {
     analyzeNotice?.classList.remove('hidden');
     analyzeProgWrap?.classList.remove('hidden');
@@ -2633,7 +2622,6 @@ function revokeAnalyzeVideoObjectUrl() {
 
 function updateExamHud(result) {
   $('rightCountDisplay').textContent = String(result.rightSuccessCount);
-  $('leftCountDisplay').textContent = String(result.leftReferenceCount);
   const last = result.events[result.events.length - 1];
   $('lastJudgeDisplay').textContent = formatJudge(last);
   updateExamPreviewOverlays(result);
@@ -2689,7 +2677,6 @@ function beginPositioningPhase() {
   hideVoiceFallbackHint();
   $('countdownDisplay').textContent = '—';
   $('rightCountDisplay').textContent = '0';
-  $('leftCountDisplay').textContent = '0';
   $('lastJudgeDisplay').textContent = '—';
   resetExamPreviewOverlays();
   const camStatus = $('cameraStatus');
@@ -3204,11 +3191,9 @@ function renderEventTable() {
 function refreshAccuracy() {
   const scores = countScoreFromEvents(state.events);
   $('resultRight').textContent = scores.rightSuccessCount;
-  $('resultLeft').textContent = scores.leftReferenceCount;
   if (!$('examResultCard').classList.contains('hidden')) {
     if (state.examPostRecordPhase === EXAM_POST_RECORD_PHASE.OFFICIAL) {
       $('examResultRight').textContent = scores.rightSuccessCount;
-      $('examResultLeft').textContent = scores.leftReferenceCount;
     }
   }
   const stats = accuracyStats(scores.rightSuccessCount, $('manualRight').value);
@@ -3276,7 +3261,7 @@ function renderRecords() {
   list.forEach((r, i) => {
     const div = document.createElement('div');
     div.className = 'record-item';
-    div.innerHTML = `<div><strong>${r.student || '（未填）'}</strong><small>${r.date} · ${r.durationSec}秒 · 右 ${r.right} / 左參考 ${r.left}${r.accuracy != null ? ` · 準確率 ${(r.accuracy * 100).toFixed(0)}%` : ''}</small></div>`;
+    div.innerHTML = `<div><strong>${r.student || '（未填）'}</strong><small>${r.date} · ${r.durationSec}秒 · 右腳 ${r.right}${r.accuracy != null ? ` · 準確率 ${(r.accuracy * 100).toFixed(0)}%` : ''}</small></div>`;
     const del = document.createElement('button');
     del.className = 'btn btn-danger';
     del.style.width = 'auto';
@@ -4011,7 +3996,6 @@ async function analyzeVideoFile({ captureBackup = false } = {}) {
     };
 
     $('resultRight').textContent = result.rightSuccessCount;
-    $('resultLeft').textContent = result.leftReferenceCount;
     $('resultCard').classList.remove('hidden');
     renderAnalyzeMeta(state.lastAnalyzeMeta);
     status.textContent = `分析完成：${buffer.length} 格有姿勢 · 右腳 ${result.rightSuccessCount} 次 · ${rangeLabel}`;
@@ -4156,10 +4140,10 @@ function bindUi() {
   $('btnExportCsv').onclick = () => exportDiagnostics('csv');
   $('btnExportRecordsCsv').onclick = () => {
     const list = loadRecords();
-    const header = 'date,student,durationSec,right,left,accuracy';
+    const header = 'date,student,durationSec,right,accuracy';
     const body = list
       .map((r) =>
-        [r.date, r.student, r.durationSec, r.right, r.left, r.accuracy ?? ''].join(',')
+        [r.date, r.student, r.durationSec, r.right, r.accuracy ?? ''].join(',')
       )
       .join('\n');
     downloadBlob(new Blob([[header, body].join('\n')], { type: 'text/csv' }), 'records.csv');

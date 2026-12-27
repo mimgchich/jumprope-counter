@@ -1,8 +1,8 @@
 <!DOCTYPE html>
 <html
     lang="zh-Hant"
-    data-app-version="20261227-11"
-    data-app-version-label="逐格自動分析版（12/27）"
+    data-app-version="20261227-12"
+    data-app-version-label="只算右腳版（12/27）"
     data-app-updated="2026-12-27"
   >
   <head>
@@ -12,7 +12,7 @@
       content="width=device-width, initial-scale=1, viewport-fit=cover"
     />
     <title>跳繩計算</title>
-    <link rel="stylesheet" href="style.css?v=20261227-11" />
+    <link rel="stylesheet" href="style.css?v=20261227-12" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link
       href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;600;700&display=swap"
@@ -41,7 +41,7 @@
       <section id="panel-quiz" class="panel active">
         <div class="card">
           <h2>測驗設定</h2>
-          <p class="muted">正式成績只計右腳成功次數；左腳為參考不計分。</p>
+          <p class="muted">僅計算並顯示右腳成功次數；左腳不計分、畫面不顯示。</p>
           <label>測驗時間</label>
           <div class="chip-row" id="durationChips">
             <button type="button" class="chip selected" data-sec="30">30 秒</button>
@@ -110,8 +110,6 @@
             <div class="exam-replay-overlay" data-replay-overlay aria-hidden="true">
               <div class="exam-live-top-counts hidden" data-role="replay-top">
                 <span data-role="replay-top-right">右腳 0</span>
-                <span class="exam-live-top-sep" aria-hidden="true">｜</span>
-                <span data-role="replay-top-left">左腳 0</span>
               </div>
               <div class="exam-foot-markers hidden" data-role="replay-foot-markers">
                 <div class="exam-foot-marker exam-foot-marker-screen-left" data-role="marker-screen-left"></div>
@@ -144,8 +142,6 @@
             <canvas id="examCanvas" aria-hidden="true"></canvas>
             <div id="examLiveTopCounts" class="exam-live-top-counts hidden" aria-live="polite">
               <span id="examTopRightCount">右腳 0</span>
-              <span class="exam-live-top-sep" aria-hidden="true">｜</span>
-              <span id="examTopLeftCount">左腳 0</span>
             </div>
             <p id="examVoiceSubtitle" class="exam-voice-subtitle hidden" aria-live="polite"></p>
             <div id="examFootMarkers" class="exam-foot-markers hidden" aria-hidden="true">
@@ -169,7 +165,6 @@
             </div>
           </div>
           <div class="stats-row">
-            <div>左腳（參考）：<strong id="leftCountDisplay">0</strong></div>
             <div>最近判定：<strong id="lastJudgeDisplay">—</strong></div>
           </div>
           <p id="examVoiceHint" class="status exam-voice-hint hidden" role="status"></p>
@@ -188,12 +183,10 @@
         <div class="card hidden" id="examResultCard">
           <h2>測驗結果</h2>
           <p id="examInstantScoreLine">
-            即時成績（參考）：右腳 <strong id="examInstantRight">0</strong>　左腳
-            <strong id="examInstantLeft">0</strong>
+            即時成績：右腳 <strong id="examInstantRight">0</strong>
           </p>
           <p id="examOfficialScoreLine" class="hidden">
-            正式成績（逐格分析）：右腳 <strong id="examResultRight">0</strong>　左腳
-            <strong id="examResultLeft">0</strong>
+            正式成績（逐格分析）：右腳 <strong id="examResultRight">0</strong>
           </p>
           <p id="examFrameAnalyzeNotice" class="muted hidden">
             逐格分析較慢，30 秒影片約需 1 分鐘，請勿離開頁面。
@@ -210,8 +203,6 @@
             <div class="exam-replay-overlay" data-replay-overlay aria-hidden="true">
               <div class="exam-live-top-counts hidden" data-role="replay-top">
                 <span data-role="replay-top-right">右腳 0</span>
-                <span class="exam-live-top-sep" aria-hidden="true">｜</span>
-                <span data-role="replay-top-left">左腳 0</span>
               </div>
               <div class="exam-foot-markers hidden" data-role="replay-foot-markers">
                 <div class="exam-foot-marker exam-foot-marker-screen-left" data-role="marker-screen-left"></div>
@@ -245,8 +236,6 @@
             <div class="exam-replay-overlay" data-replay-overlay aria-hidden="true">
               <div class="exam-live-top-counts hidden" data-role="replay-top">
                 <span data-role="replay-top-right">右腳 0</span>
-                <span class="exam-live-top-sep" aria-hidden="true">｜</span>
-                <span data-role="replay-top-left">左腳 0</span>
               </div>
               <div class="exam-foot-markers hidden" data-role="replay-foot-markers">
                 <div class="exam-foot-marker exam-foot-marker-screen-left" data-role="marker-screen-left"></div>
@@ -297,8 +286,6 @@
             <div class="exam-replay-overlay" data-replay-overlay aria-hidden="true">
               <div class="exam-live-top-counts hidden" data-role="replay-top">
                 <span data-role="replay-top-right">右腳 0</span>
-                <span class="exam-live-top-sep" aria-hidden="true">｜</span>
-                <span data-role="replay-top-left">左腳 0</span>
               </div>
               <div class="exam-foot-markers hidden" data-role="replay-foot-markers">
                 <div class="exam-foot-marker exam-foot-marker-screen-left" data-role="marker-screen-left"></div>
@@ -312,7 +299,6 @@
         <div class="card hidden" id="resultCard">
           <h2>分析結果</h2>
           <p>右腳（計分）：<strong id="resultRight">0</strong></p>
-          <p>左腳（參考）：<strong id="resultLeft">0</strong></p>
           <p id="resultAnalyzeMeta" class="status muted"></p>
           <button type="button" class="btn btn-secondary" id="btnManualReview">
             人工檢驗與匯出
@@ -368,7 +354,7 @@
             <li>選擇測驗時間與學生資料後，點「開啟攝影機測驗」；瀏覽器會請求相機權限（優先後鏡頭）。</li>
             <li>開啟鏡頭後請全身入鏡就定位；就緒後會語音播報測驗時間並倒數 5–1，「開始」後才計數與錄影。</li>
             <li>若相機無法使用，可用「手機錄影備援」或上傳既有影片，皆在本機分析。</li>
-            <li>正式成績只看右腳成功；左腳與灰色／重啟預備跳等不計分。</li>
+            <li>僅計算並顯示右腳成功；左腳不計分、畫面不顯示；灰色／重啟預備跳等不計分。</li>
             <li>上傳影片預設分析整支；可勾選限制測驗秒數。手機錄影備援仍只算前 N 秒。</li>
             <li>影片分析可調方向；自動偵測若「不旋轉」站正分數 ≥ 0.55 則鎖定不旋轉。</li>
             <li>人工檢驗可修正事件並匯出 JSON/CSV 診斷（不含影片與姓名）。</li>
@@ -384,6 +370,6 @@
       <button type="button" data-panel="help">使用說明</button>
     </nav>
 
-    <script type="module" src="app.js?v=20261227-11"></script>
+    <script type="module" src="app.js?v=20261227-12"></script>
   </body>
 </html>

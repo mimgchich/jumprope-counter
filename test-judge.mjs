@@ -41,6 +41,8 @@ import {
   formatVideoSampleProgressStatus,
   EXAM_POST_RECORD_PHASE,
   resolveExamPostRecordScores,
+  overlayStateForUiDisplay,
+  formatExamScoreLinesForUi,
 } from './judge.js';
 
 function assert(cond, msg) {
@@ -1443,6 +1445,52 @@ function testOfficialScoreOverridesInstant() {
   console.log('OK 正式成績覆蓋即時（參考仍保留）');
 }
 
+function assertOverlayUiRightFootOnly(ui, label = '') {
+  const prefix = label ? `${label}：` : '';
+  assert(ui.topLine.startsWith('右腳 '), `${prefix}上方應為右腳行`);
+  assert(!/左/.test(ui.topLine), `${prefix}上方文字不含左腳`);
+  assert(ui.markers.left.kind === 'empty', `${prefix}腳邊不顯示左腳標記`);
+}
+
+function testOverlayUiRightFootOnly() {
+  const events = [
+    { time: 0.5, foot: 'right', judgment: JUDGE.SUCCESS },
+    { time: 1.0, foot: 'left', judgment: JUDGE.SUCCESS },
+    { time: 1.5, foot: 'right', judgment: JUDGE.SUCCESS },
+    { time: 1.6, foot: 'left', judgment: JUDGE.STUCK },
+  ];
+  const internal = computeReplayOverlayFromEvents(events, 2);
+  assert(internal.leftReferenceCount === 1, '內部仍追蹤左腳參考');
+  assert(internal.markers.left.kind === 'stuck', '內部左腳標記仍存在');
+
+  const ui = overlayStateForUiDisplay(internal);
+  assertOverlayUiRightFootOnly(ui, '混合事件');
+  assert(ui.topLine === '右腳 2', `上方應右腳 2，得 ${ui.topLine}`);
+  assert(ui.markers.right.kind === 'success' && ui.markers.right.count === 2, '腳邊僅右腳成功標記');
+
+  const uiZero = overlayStateForUiDisplay(computeReplayOverlayFromEvents([], 0));
+  assertOverlayUiRightFootOnly(uiZero, '開始前');
+  assert(uiZero.topLine === '右腳 0', '開始前上方右腳 0');
+  console.log('OK 畫面覆蓋層：僅右腳');
+}
+
+function testExamScoreUiRightFootOnly() {
+  const official = resolveExamPostRecordScores({
+    phase: EXAM_POST_RECORD_PHASE.OFFICIAL,
+    instantRight: 39,
+    instantLeft: 38,
+    officialRight: 41,
+    officialLeft: 40,
+  });
+  const lines = formatExamScoreLinesForUi(official);
+  for (const text of Object.values(lines)) {
+    assert(!/左/.test(text), `成績列不含左腳：${text}`);
+  }
+  assert(lines.instantLine.includes('39'), '即時列為右腳 39');
+  assert(lines.officialLine.includes('41'), '正式列為右腳 41');
+  console.log('OK 成績 UI 列：僅右腳');
+}
+
 function testFirstJumpCounts() {
   const frames = [];
   const dt = 1 / 30;
@@ -1528,6 +1576,8 @@ function run() {
   testVideoSampleSlowPlaybackParams();
   testExamPostRecordFlowStates();
   testOfficialScoreOverridesInstant();
+  testOverlayUiRightFootOnly();
+  testExamScoreUiRightFootOnly();
   if (process.exitCode === 1) {
     console.error('部分測試失敗');
     process.exit(1);

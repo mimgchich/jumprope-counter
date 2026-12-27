@@ -1479,6 +1479,38 @@ export function computeReplayOverlayFromEvents(events, currentTimeSec) {
   return { rightSuccessCount, leftReferenceCount, markers };
 }
 
+/**
+ * 畫面覆蓋層僅呈現右腳（內部 computeReplayOverlayFromEvents 仍含左腳供交替／診斷）。
+ */
+export function overlayStateForUiDisplay(overlayState) {
+  const emptyLeft = { kind: 'empty', foot: 'left' };
+  if (!overlayState) {
+    return {
+      rightSuccessCount: 0,
+      topLine: '右腳 0',
+      markers: { right: { kind: 'empty', foot: 'right' }, left: emptyLeft },
+    };
+  }
+  const right = overlayState.markers?.right ?? { kind: 'empty', foot: 'right' };
+  const count = overlayState.rightSuccessCount ?? 0;
+  return {
+    rightSuccessCount: count,
+    topLine: `右腳 ${count}`,
+    markers: { right, left: emptyLeft },
+  };
+}
+
+/** 畫面用成績列：僅右腳次數（不顯示左腳參考）。 */
+export function formatExamScoreLinesForUi(resolved) {
+  const instantRight = resolved?.instantRight ?? 0;
+  const displayRight = resolved?.displayRight ?? instantRight;
+  return {
+    instantLine: `即時成績：右腳 ${instantRight}`,
+    officialLine: `正式成績（逐格分析）：右腳 ${displayRight}`,
+    resultLine: `右腳（計分）：${displayRight}`,
+  };
+}
+
 export function accuracyStats(autoRight, manualRight) {
   if (manualRight == null || manualRight === '') return null;
   const m = Number(manualRight);

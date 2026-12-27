@@ -39,8 +39,10 @@ node --check app.js judge.js
 
 - 即時攝影機測驗（MediaPipe Pose Landmarker，模型與 WASM 自 CDN 載入）
 - 上傳影片／手機錄影備援，本機分析不上傳
-- 右腳計分、左腳參考；人工檢驗與診斷匯出
-- 成績存於 `localStorage`（不含影片）
+- **只算右腳**：畫面與語音成績僅右腳；左腳仍參與內部判定相位但不計分、不顯示
+- 人工檢驗與診斷匯出（JSON/CSV 事件表仍可含左腳事件供分析）
+- 成績存於 `localStorage`（不含影片；紀錄物件可能仍含舊版 `left` 欄，畫面不顯示）
+- 匯出成績 CSV 僅含右腳欄位（`right`），不含左腳
 
 ## 隱私
 
