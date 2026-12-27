@@ -43,6 +43,13 @@ import {
   resolveExamPostRecordScores,
   overlayStateForUiDisplay,
   formatExamScoreLinesForUi,
+  FRAME_JUDGMENT_STATE,
+  MUSE_JUDGMENT_STATE,
+  resolveFrameJudgmentState,
+  formatTripleJudgmentDisplay,
+  canTriggerFrameJudgment,
+  resolveTripleJudgmentPersistRight,
+  buildMuseDiagnosticPayload,
 } from './judge.js';
 
 function assert(cond, msg) {
@@ -1441,8 +1448,76 @@ function testOfficialScoreOverridesInstant() {
   assert(official.instantRight === 39, '即時參考仍保留 39');
   assert(official.displayRight === 41, '畫面計分應為正式 41');
   assert(official.persistRight === 41, '儲存應為正式 41');
-  assert(official.announceOfficial, '應播正式結果句');
-  console.log('OK 正式成績覆蓋即時（參考仍保留）');
+  assert(!official.announceOfficial, '逐格完成不再重播語音（即時已播）');
+  console.log('OK 逐格成績覆蓋即時顯示（參考仍保留）');
+}
+
+function testTripleJudgmentDisplayStates() {
+  const instantLines = formatTripleJudgmentDisplay({
+    instantRight: 39,
+    frameState: FRAME_JUDGMENT_STATE.READY,
+    museState: MUSE_JUDGMENT_STATE.PENDING,
+    context: 'exam',
+  });
+  assert(
+    instantLines.instantHeadline === '即時判定：右腳 39 下',
+    `即時大字：${instantLines.instantHeadline}`
+  );
+  assert(instantLines.museText === 'Muse判定：待傳送', 'Muse 預設待傳送');
+  assert(
+    instantLines.frameText.includes('逐格判定'),
+    '逐格文案含標題'
+  );
+
+  const doneFrame = formatTripleJudgmentDisplay({
+    instantRight: 39,
+    frameState: FRAME_JUDGMENT_STATE.DONE,
+    frameRight: 41,
+    museState: MUSE_JUDGMENT_STATE.ANSWERED,
+    museRight: 40,
+    context: 'exam',
+  });
+  assert(doneFrame.frameText === '逐格判定：右腳 41 下', '逐格完成顯示次數');
+  assert(doneFrame.museText === 'Muse判定：右腳 40 下', 'Muse 填入後顯示');
+
+  const video = formatTripleJudgmentDisplay({
+    frameState: FRAME_JUDGMENT_STATE.UNAVAILABLE,
+    context: 'video',
+  });
+  assert(video.instantText.includes('上傳影片無即時'), '上傳無即時');
+
+  assert(
+    resolveFrameJudgmentState({ hasRecording: false }) ===
+      FRAME_JUDGMENT_STATE.UNAVAILABLE,
+    '無錄影不可逐格'
+  );
+  assert(
+    canTriggerFrameJudgment(FRAME_JUDGMENT_STATE.READY),
+    '就緒可按'
+  );
+  assert(
+    !canTriggerFrameJudgment(FRAME_JUDGMENT_STATE.ANALYZING),
+    '分析中不可按'
+  );
+  assert(
+    resolveTripleJudgmentPersistRight({ instantRight: 39, frameRight: 41 }) === 41,
+    '儲存優先逐格'
+  );
+  assert(
+    resolveTripleJudgmentPersistRight({ instantRight: 39 }) === 39,
+    '無逐格則即時'
+  );
+  const payload = buildMuseDiagnosticPayload({
+    appVersion: '20261227-13',
+    durationSec: 30,
+    instantRight: 39,
+    frameRight: null,
+    events: [],
+    source: 'exam',
+  });
+  assert(payload.schema === 'jumprope-muse-diagnostic-v1', 'Muse 診斷 schema');
+  assert(payload.scores.instantRight === 39, '診斷含即時右腳');
+  console.log('OK 三種判定狀態與顯示文案');
 }
 
 function assertOverlayUiRightFootOnly(ui, label = '') {
@@ -1487,7 +1562,7 @@ function testExamScoreUiRightFootOnly() {
     assert(!/左/.test(text), `成績列不含左腳：${text}`);
   }
   assert(lines.instantLine.includes('39'), '即時列為右腳 39');
-  assert(lines.officialLine.includes('41'), '正式列為右腳 41');
+  assert(lines.frameLine.includes('41'), '逐格列為右腳 41');
   console.log('OK 成績 UI 列：僅右腳');
 }
 
@@ -1576,6 +1651,7 @@ function run() {
   testVideoSampleSlowPlaybackParams();
   testExamPostRecordFlowStates();
   testOfficialScoreOverridesInstant();
+  testTripleJudgmentDisplayStates();
   testOverlayUiRightFootOnly();
   testExamScoreUiRightFootOnly();
   if (process.exitCode === 1) {

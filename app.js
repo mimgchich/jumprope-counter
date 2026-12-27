@@ -33,9 +33,15 @@ import {
   videoSampleStallBumpTimeoutMs,
   formatVideoSampleProgressStatus,
   EXAM_POST_RECORD_PHASE,
-  resolveExamPostRecordScores,
   overlayStateForUiDisplay,
-} from './judge.js?v=20261227-12';
+  FRAME_JUDGMENT_STATE,
+  MUSE_JUDGMENT_STATE,
+  resolveFrameJudgmentState,
+  formatTripleJudgmentDisplay,
+  canTriggerFrameJudgment,
+  resolveTripleJudgmentPersistRight,
+  buildMuseDiagnosticPayload,
+} from './judge.js?v=20261227-13';
 
 const STORAGE_SENS = 'jumprope-sensitivity-v1';
 const STORAGE_RECORDS = 'jumprope-records-v1';
@@ -219,6 +225,13 @@ const state = {
   examPostRecordPhase: EXAM_POST_RECORD_PHASE.INSTANT,
   examPostRecordAnalyzing: false,
   lastExamSavedRecordingId: null,
+  instantJudgmentRight: 0,
+  frameJudgmentRight: null,
+  examMuseState: MUSE_JUDGMENT_STATE.PENDING,
+  examMuseRight: null,
+  videoFrameJudgmentRight: null,
+  videoMuseState: MUSE_JUDGMENT_STATE.PENDING,
+  videoMuseRight: null,
   examRunning: false,
   landmarkBuffer: [],
   events: [],
@@ -1907,27 +1920,220 @@ async function updateExamRecordingAnalysisInIdb(
   }
 }
 
-function applyExamPostRecordScoreUi(resolved) {
-  const instantRight = $('examInstantRight');
-  const officialLine = $('examOfficialScoreLine');
-  const analyzeStatus = $('examFrameAnalyzeStatus');
+function examHasRecordingBlob() {
+  return !!(state.examRecordingBlob?.size && state.examRecordingUrl);
+}
+
+function getExamFrameJudgmentState() {
+  const analyzing =
+    state.examPostRecordAnalyzing ||
+    state.examPostRecordPhase === EXAM_POST_RECORD_PHASE.ANALYZING;
+  const failed = state.examPostRecordPhase === EXAM_POST_RECORD_PHASE.FAILED;
+  return resolveFrameJudgmentState({
+    hasRecording: examHasRecordingBlob(),
+    analyzing,
+    failed,
+    frameRight: state.frameJudgmentRight,
+  });
+}
+
+function applyExamTripleJudgmentUi() {
+  const frameState = getExamFrameJudgmentState();
+  const lines = formatTripleJudgmentDisplay({
+    instantRight: state.instantJudgmentRight,
+    frameState,
+    frameRight: state.frameJudgmentRight,
+    museState: state.examMuseState,
+    museRight: state.examMuseRight,
+    context: 'exam',
+  });
+  const instantEl = $('examInstantJudgment');
+  if (instantEl) instantEl.textContent = lines.instantHeadline;
+  $('examFrameJudgment') && ($('examFrameJudgment').textContent = lines.frameText);
+  $('examMuseJudgment') && ($('examMuseJudgment').textContent = lines.museText);
+
+  const persistRight = resolveTripleJudgmentPersistRight({
+    instantRight: state.instantJudgmentRight,
+    frameRight: state.frameJudgmentRight,
+  });
+  const hiddenResult = $('resultRight');
+  if (hiddenResult) hiddenResult.textContent = String(persistRight);
+
+  const frameBtn = $('btnExamFrameJudgment');
+  const frameHint = $('examFrameJudgmentHint');
+  const analyzing = frameState === FRAME_JUDGMENT_STATE.ANALYZING;
+  const canRun =
+    examHasRecordingBlob() &&
+    canTriggerFrameJudgment(frameState) &&
+    !state.examPostRecordAnalyzing;
+  if (frameBtn) {
+    frameBtn.disabled = !canRun || analyzing;
+    frameBtn.textContent =
+      frameState === FRAME_JUDGMENT_STATE.DONE ? '重新逐格判定' : '逐格判定';
+  }
+  if (frameHint) {
+    if (!examHasRecordingBlob()) {
+      frameHint.textContent =
+        '目前無錄影檔，無法逐格判定。若 MediaRecorder 不支援，仍可看即時判定結果。';
+    } else if (analyzing) {
+      frameHint.textContent = '逐格分析進行中，請勿離開頁面…';
+    } else {
+      frameHint.textContent =
+        '測驗結束且保留錄影後可按。以慢速 30fps 取樣分析，30 秒影片約需 1 分鐘，請勿離開頁面。';
+    }
+  }
+
   const analyzeNotice = $('examFrameAnalyzeNotice');
   const analyzeProgWrap = $('examFrameAnalyzeProgressWrap');
-  if (instantRight) instantRight.textContent = resolved.instantRight;
-  if (officialLine) {
-    officialLine.classList.toggle('hidden', !resolved.showOfficial);
-  }
-  $('examResultRight').textContent = resolved.displayRight;
-  $('resultRight').textContent = resolved.displayRight;
-  if (resolved.analyzing) {
+  const analyzeStatus = $('examFrameAnalyzeStatus');
+  if (analyzing) {
     analyzeNotice?.classList.remove('hidden');
     analyzeProgWrap?.classList.remove('hidden');
     analyzeStatus?.classList.remove('hidden');
-  } else {
+  } else if (frameState !== FRAME_JUDGMENT_STATE.FAILED) {
     analyzeNotice?.classList.add('hidden');
     analyzeProgWrap?.classList.add('hidden');
-    if (!resolved.failed) analyzeStatus?.classList.add('hidden');
+    analyzeStatus?.classList.add('hidden');
   }
+}
+
+function getVideoFrameJudgmentState() {
+  const hasVideo = !!state.videoFile;
+  const frameRight = state.videoFrameJudgmentRight;
+  return resolveFrameJudgmentState({
+    hasRecording: hasVideo,
+    analyzing: false,
+    failed: false,
+    frameRight,
+  });
+}
+
+function applyVideoTripleJudgmentUi() {
+  const frameState = getVideoFrameJudgmentState();
+  const lines = formatTripleJudgmentDisplay({
+    instantRight: null,
+    frameState,
+    frameRight: state.videoFrameJudgmentRight,
+    museState: state.videoMuseState,
+    museRight: state.videoMuseRight,
+    context: 'video',
+  });
+  $('videoInstantJudgment') && ($('videoInstantJudgment').textContent = lines.instantText);
+  $('videoFrameJudgment') && ($('videoFrameJudgment').textContent = lines.frameText);
+  $('videoMuseJudgment') && ($('videoMuseJudgment').textContent = lines.museText);
+  const hiddenResult = $('resultRight');
+  if (hiddenResult && state.videoFrameJudgmentRight != null) {
+    hiddenResult.textContent = String(state.videoFrameJudgmentRight);
+  }
+  const frameBtn = $('btnVideoFrameJudgment');
+  const museBtn = $('btnVideoMuseJudgment');
+  const hasVideo = !!state.videoFile;
+  if (frameBtn) frameBtn.disabled = !hasVideo;
+  if (museBtn) museBtn.disabled = !hasVideo || state.videoFrameJudgmentRight == null;
+  const museHint = $('videoMuseJudgmentHint');
+  if (museHint && state.videoFrameJudgmentRight == null && hasVideo) {
+    museHint.textContent =
+      '請先完成逐格分析（「開始分析」或「逐格判定」）後，再下載診斷檔傳至 Muse。約 5–10 分鐘回覆。';
+  } else if (museHint) {
+    museHint.textContent =
+      '按下後下載影片與診斷檔，傳到 Muse 對話即可判定，約 5–10 分鐘回覆。';
+  }
+}
+
+async function shareOrDownloadVideoBlob(blob, filename) {
+  if (!blob?.size) return false;
+  if (typeof navigator.share === 'function') {
+    try {
+      const type = blob.type || 'video/mp4';
+      const file = new File([blob], filename, { type });
+      if (navigator.canShare?.({ files: [file] })) {
+        await navigator.share({
+          files: [file],
+          title: '跳繩測驗影片',
+          text: '請一併附上診斷 JSON 至 Muse 對話',
+        });
+        return true;
+      }
+    } catch {
+      /* 退回下載 */
+    }
+  }
+  downloadBlob(blob, filename);
+  return false;
+}
+
+async function runMuseJudgmentPrepare(context) {
+  const appMeta = readAppVersionFromRoot();
+  const guideId = context === 'exam' ? 'examMuseGuide' : 'videoMuseGuide';
+  const isExam = context === 'exam';
+
+  let videoBlob;
+  let videoName;
+  let instantRight;
+  let frameRight;
+  let events = state.events;
+  let analyzeMeta = state.lastAnalyzeMeta;
+
+  if (isExam) {
+    if (!examHasRecordingBlob() && !state.events?.length) {
+      alert('尚無錄影或診斷資料，請先完成測驗。');
+      return;
+    }
+    videoBlob = state.examRecordingBlob;
+    videoName =
+      $('btnDownloadExamRecording')?.dataset?.filename ||
+      formatExamRecordingFilename(
+        state.durationSec,
+        state.instantJudgmentRight,
+        state.examRecordingMime
+      );
+    instantRight = state.instantJudgmentRight;
+    frameRight = state.frameJudgmentRight;
+    analyzeMeta = null;
+  } else {
+    if (!state.videoFile) {
+      alert('請先選擇影片並完成分析。');
+      return;
+    }
+    if (state.videoFrameJudgmentRight == null) {
+      alert('請先完成逐格分析，再準備 Muse 判定檔案。');
+      return;
+    }
+    videoBlob = state.videoFile;
+    videoName = state.videoFile.name || 'jumprope-upload.mp4';
+    instantRight = null;
+    frameRight = state.videoFrameJudgmentRight;
+  }
+
+  const payload = buildMuseDiagnosticPayload({
+    appVersion: appMeta.version,
+    appVersionLabel: appMeta.label,
+    durationSec: state.durationSec,
+    sensitivity: state.sensitivity,
+    instantRight,
+    frameRight,
+    events,
+    analyzeMeta,
+    source: isExam ? 'exam' : 'video',
+  });
+  const jsonName = `jumprope-muse-diagnostic-${Date.now()}.json`;
+  downloadBlob(
+    new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }),
+    jsonName
+  );
+
+  if (videoBlob?.size) {
+    await shareOrDownloadVideoBlob(videoBlob, videoName);
+  }
+
+  if (isExam) {
+    state.examMuseState = MUSE_JUDGMENT_STATE.PREPARED;
+    applyExamTripleJudgmentUi();
+  } else {
+    state.videoMuseState = MUSE_JUDGMENT_STATE.PREPARED;
+    applyVideoTripleJudgmentUi();
+  }
+  $(guideId)?.classList.remove('hidden');
 }
 
 function scheduleExamRepositioningAfterAnalysis(mode = 'complete') {
@@ -2666,10 +2872,14 @@ function beginPositioningPhase() {
   state.examPostRecordPhase = EXAM_POST_RECORD_PHASE.INSTANT;
   state.examPostRecordAnalyzing = false;
   state.lastExamSavedRecordingId = null;
+  state.instantJudgmentRight = 0;
+  state.frameJudgmentRight = null;
+  state.examMuseState = MUSE_JUDGMENT_STATE.PENDING;
+  state.examMuseRight = null;
+  $('examMuseGuide')?.classList.add('hidden');
   $('examFrameAnalyzeStatus')?.classList.add('hidden');
   $('examFrameAnalyzeNotice')?.classList.add('hidden');
   $('examFrameAnalyzeProgressWrap')?.classList.add('hidden');
-  $('examOfficialScoreLine')?.classList.add('hidden');
   releaseExamRecording();
   $('examRecordingNotice')?.classList.add('hidden');
   $('examRecordingSection')?.classList.add('hidden');
@@ -2848,7 +3058,15 @@ function speakExamResultAndFinalize(mode) {
   }
   updateExamHud(result);
   if (examSession) examSession.cancelled = true;
-  void finalizeExamSession(mode, { instantResult: result });
+  state.instantJudgmentRight = result.rightSuccessCount;
+  const resultText = examResultAnnounceText(
+    state.durationSec,
+    result.rightSuccessCount
+  );
+  speakZhTw(resultText, {
+    interrupt: true,
+    onend: () => void finalizeExamSession(mode, { instantResult: result }),
+  });
 }
 
 function endCountingPhase(finalizeMode = 'early') {
@@ -2953,16 +3171,12 @@ async function finalizeExamSession(mode = 'complete', { instantResult } = {}) {
     elapsedSec: stopSec,
   });
   state.examRecordingCameraFacing = state.cameraFacing;
-  state.examPostRecordPhase = blob?.size
-    ? EXAM_POST_RECORD_PHASE.ANALYZING
-    : EXAM_POST_RECORD_PHASE.INSTANT;
+  state.examPostRecordPhase = EXAM_POST_RECORD_PHASE.INSTANT;
+  state.frameJudgmentRight = null;
   state.lastExamSavedRecordingId = null;
-  const scoreUi = resolveExamPostRecordScores({
-    phase: state.examPostRecordPhase,
-    instantRight: result.rightSuccessCount,
-    instantLeft: result.leftReferenceCount,
-  });
-  applyExamPostRecordScoreUi(scoreUi);
+  state.instantJudgmentRight = result.rightSuccessCount;
+  state.events = result.events;
+  state.lastResult = result;
   updateExamHud(result);
   updateExamRecordingUi(result);
   if (blob) {
@@ -2977,29 +3191,31 @@ async function finalizeExamSession(mode = 'complete', { instantResult } = {}) {
     }
     await refreshSavedRecordingsUi();
   }
-  const stopSecForAnalysis = stopSec;
-  state.examCountingStopSec = null;
+  state.examCountingStopSec = stopSec;
   $('examResultCard').classList.remove('hidden');
+  applyExamTripleJudgmentUi();
   examSession = null;
-
-  const camStatus = $('cameraStatus');
-  if (state.examPostRecordPhase === EXAM_POST_RECORD_PHASE.ANALYZING) {
-    camStatus.textContent =
-      '測驗已結束。正在對錄影逐格分析正式成績，請稍候勿離開頁面…';
-    camStatus.classList.add('ok');
-    void runExamRecordingOfficialAnalysis(blob, result, stopSecForAnalysis, mode);
-  } else {
-    scheduleExamRepositioningAfterAnalysis(mode);
-  }
+  scheduleExamRepositioningAfterAnalysis(mode);
 }
 
 async function runExamRecordingOfficialAnalysis(
   blob,
   instantResult,
   stopSec,
-  mode
+  mode = 'complete'
 ) {
+  const instant =
+    instantResult ??
+    (state.lastResult || {
+      rightSuccessCount: state.instantJudgmentRight,
+      leftReferenceCount: 0,
+      events: state.events,
+    });
+  const windowSec = stopSec ?? state.examCountingStopSec ?? state.durationSec;
+  blob = blob ?? state.examRecordingBlob;
   state.examPostRecordAnalyzing = true;
+  state.examPostRecordPhase = EXAM_POST_RECORD_PHASE.ANALYZING;
+  applyExamTripleJudgmentUi();
   const statusEl = $('examFrameAnalyzeStatus');
   const prog = $('examFrameAnalyzeProgress');
   const replay = $('examReplayVideo');
@@ -3020,7 +3236,7 @@ async function runExamRecordingOfficialAnalysis(
     await prepareAnalyzeVideoPreview(video, statusEl);
 
     const startAt = 0;
-    const endAt = Math.min(video.duration, stopSec);
+    const endAt = Math.min(video.duration, windowSec);
     const rotation = 0;
     const cameraFacing =
       state.examRecordingCameraFacing || state.cameraFacing || 'environment';
@@ -3070,7 +3286,7 @@ async function runExamRecordingOfficialAnalysis(
 
     const official = runAnalysisOnBuffer(sampled.buffer, {
       testStartTime: 0,
-      windowEndSec: stopSec,
+      windowEndSec: windowSec,
     });
     const ankleTrajectory = buildAnkleTrajectoryFromFrames(sampled.buffer, {
       rotationDeg: rotation,
@@ -3084,23 +3300,17 @@ async function runExamRecordingOfficialAnalysis(
       durationSec: state.durationSec,
       events: official.events,
       rightCount: official.rightSuccessCount,
-      elapsedSec: stopSec,
+      elapsedSec: windowSec,
       includeResultSubtitle: true,
     });
 
     state.examPostRecordPhase = EXAM_POST_RECORD_PHASE.OFFICIAL;
-    const resolved = resolveExamPostRecordScores({
-      phase: state.examPostRecordPhase,
-      instantRight: instantResult.rightSuccessCount,
-      instantLeft: instantResult.leftReferenceCount,
-      officialRight: official.rightSuccessCount,
-      officialLeft: official.leftReferenceCount,
-    });
-    applyExamPostRecordScoreUi(resolved);
+    state.frameJudgmentRight = official.rightSuccessCount;
     state.events = official.events;
     state.lastResult = official;
 
     updateExamRecordingUi(official);
+    applyExamTripleJudgmentUi();
     attachReplayTimelineSync(replay, {
       timeline: state.examRecordingTimeline,
       subtitles: state.examRecordingSubtitles,
@@ -3117,37 +3327,26 @@ async function runExamRecordingOfficialAnalysis(
         state.lastExamSavedRecordingId,
         official,
         ankleTrajectory,
-        stopSec
+        windowSec
       );
       await refreshSavedRecordingsUi();
     }
 
     if (statusEl) {
-      statusEl.textContent = `正式成績（逐格分析）右腳 ${official.rightSuccessCount} 下`;
+      statusEl.textContent = `逐格判定：右腳 ${official.rightSuccessCount} 下`;
+      statusEl.classList.remove('hidden');
     }
-    const resultText = examResultAnnounceText(
-      state.durationSec,
-      official.rightSuccessCount
-    );
-    speakZhTw(resultText, {
-      onend: () => scheduleExamRepositioningAfterAnalysis(mode),
-    });
   } catch (e) {
     state.examPostRecordPhase = EXAM_POST_RECORD_PHASE.FAILED;
-    const resolved = resolveExamPostRecordScores({
-      phase: state.examPostRecordPhase,
-      instantRight: instantResult.rightSuccessCount,
-      instantLeft: instantResult.leftReferenceCount,
-    });
-    applyExamPostRecordScoreUi(resolved);
+    applyExamTripleJudgmentUi();
     const msg = (e?.message || String(e)).split('\n')[0];
     if (statusEl) {
       statusEl.classList.remove('hidden');
-      statusEl.textContent = `逐格分析失敗（${msg}），已保留即時成績（參考）。`;
+      statusEl.textContent = `逐格判定失敗（${msg}）；即時判定結果仍保留。`;
     }
-    scheduleExamRepositioningAfterAnalysis(mode);
   } finally {
     state.examPostRecordAnalyzing = false;
+    applyExamTripleJudgmentUi();
   }
 }
 
@@ -3192,9 +3391,12 @@ function refreshAccuracy() {
   const scores = countScoreFromEvents(state.events);
   $('resultRight').textContent = scores.rightSuccessCount;
   if (!$('examResultCard').classList.contains('hidden')) {
-    if (state.examPostRecordPhase === EXAM_POST_RECORD_PHASE.OFFICIAL) {
-      $('examResultRight').textContent = scores.rightSuccessCount;
+    if (state.frameJudgmentRight != null) {
+      state.frameJudgmentRight = scores.rightSuccessCount;
+    } else {
+      state.instantJudgmentRight = scores.rightSuccessCount;
     }
+    applyExamTripleJudgmentUi();
   }
   const stats = accuracyStats(scores.rightSuccessCount, $('manualRight').value);
   $('accuracyStats').textContent = stats
@@ -3995,8 +4197,12 @@ async function analyzeVideoFile({ captureBackup = false } = {}) {
       method,
     };
 
+    state.events = result.events;
+    state.lastResult = result;
+    state.videoFrameJudgmentRight = result.rightSuccessCount;
     $('resultRight').textContent = result.rightSuccessCount;
     $('resultCard').classList.remove('hidden');
+    applyVideoTripleJudgmentUi();
     renderAnalyzeMeta(state.lastAnalyzeMeta);
     status.textContent = `分析完成：${buffer.length} 格有姿勢 · 右腳 ${result.rightSuccessCount} 次 · ${rangeLabel}`;
     overlayUpdater.applyFinal(result.events);
@@ -4086,7 +4292,12 @@ function bindUi() {
 
   $('videoFile').addEventListener('change', (e) => {
     state.videoFile = e.target.files?.[0] || null;
+    state.videoFrameJudgmentRight = null;
+    state.videoMuseState = MUSE_JUDGMENT_STATE.PENDING;
+    state.videoMuseRight = null;
+    $('videoMuseGuide')?.classList.add('hidden');
     $('btnAnalyzeVideo').disabled = !state.videoFile;
+    applyVideoTripleJudgmentUi();
     if (state.videoFile) revokeAnalyzeVideoObjectUrl();
   });
 
@@ -4138,6 +4349,48 @@ function bindUi() {
   };
   $('btnExportJson').onclick = () => exportDiagnostics('json');
   $('btnExportCsv').onclick = () => exportDiagnostics('csv');
+
+  $('btnExamFrameJudgment')?.addEventListener('click', () => {
+    if (!examHasRecordingBlob()) return;
+    const stopSec = state.examCountingStopSec ?? state.durationSec;
+    void runExamRecordingOfficialAnalysis(
+      state.examRecordingBlob,
+      state.lastResult,
+      stopSec,
+      'complete'
+    );
+  });
+  $('btnExamMuseJudgment')?.addEventListener('click', () => {
+    void runMuseJudgmentPrepare('exam');
+  });
+  $('btnExamApplyMuseReply')?.addEventListener('click', () => {
+    const v = Number($('examMuseRightInput')?.value);
+    if (!Number.isFinite(v) || v < 0) {
+      alert('請輸入有效的右腳次數（0 以上整數）。');
+      return;
+    }
+    state.examMuseRight = v;
+    state.examMuseState = MUSE_JUDGMENT_STATE.ANSWERED;
+    applyExamTripleJudgmentUi();
+  });
+
+  $('btnVideoFrameJudgment')?.addEventListener('click', () => {
+    if (!state.videoFile) return;
+    analyzeVideoFile();
+  });
+  $('btnVideoMuseJudgment')?.addEventListener('click', () => {
+    void runMuseJudgmentPrepare('video');
+  });
+  $('btnVideoApplyMuseReply')?.addEventListener('click', () => {
+    const v = Number($('videoMuseRightInput')?.value);
+    if (!Number.isFinite(v) || v < 0) {
+      alert('請輸入有效的右腳次數（0 以上整數）。');
+      return;
+    }
+    state.videoMuseRight = v;
+    state.videoMuseState = MUSE_JUDGMENT_STATE.ANSWERED;
+    applyVideoTripleJudgmentUi();
+  });
   $('btnExportRecordsCsv').onclick = () => {
     const list = loadRecords();
     const header = 'date,student,durationSec,right,accuracy';

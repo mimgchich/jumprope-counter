@@ -1,8 +1,8 @@
 <!DOCTYPE html>
 <html
     lang="zh-Hant"
-    data-app-version="20261227-12"
-    data-app-version-label="只算右腳版（12/27）"
+    data-app-version="20261227-13"
+    data-app-version-label="三種判定版（12/27）"
     data-app-updated="2026-12-27"
   >
   <head>
@@ -12,7 +12,7 @@
       content="width=device-width, initial-scale=1, viewport-fit=cover"
     />
     <title>跳繩計算</title>
-    <link rel="stylesheet" href="style.css?v=20261227-12" />
+    <link rel="stylesheet" href="style.css?v=20261227-13" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link
       href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;600;700&display=swap"
@@ -181,20 +181,54 @@
           </div>
         </div>
         <div class="card hidden" id="examResultCard">
-          <h2>測驗結果</h2>
-          <p id="examInstantScoreLine">
-            即時成績：右腳 <strong id="examInstantRight">0</strong>
-          </p>
-          <p id="examOfficialScoreLine" class="hidden">
-            正式成績（逐格分析）：右腳 <strong id="examResultRight">0</strong>
-          </p>
-          <p id="examFrameAnalyzeNotice" class="muted hidden">
-            逐格分析較慢，30 秒影片約需 1 分鐘，請勿離開頁面。
-          </p>
-          <div class="progress-bar hidden" id="examFrameAnalyzeProgressWrap">
-            <i id="examFrameAnalyzeProgress"></i>
+          <h2>測驗結果（三種判定對照）</h2>
+          <div class="triple-judgment-panel" aria-live="polite">
+            <p class="triple-judgment-instant" id="examInstantJudgment">即時判定：右腳 0 下</p>
+            <div class="triple-judgment-cols">
+              <p class="triple-judgment-col" id="examFrameJudgment">逐格判定：—</p>
+              <p class="triple-judgment-col" id="examMuseJudgment">Muse判定：待傳送</p>
+            </div>
           </div>
-          <p id="examFrameAnalyzeStatus" class="status hidden" role="status"></p>
+          <div class="judgment-actions-card">
+            <button type="button" class="btn btn-primary" id="btnExamFrameJudgment" disabled>
+              逐格判定
+            </button>
+            <p class="muted judgment-btn-hint" id="examFrameJudgmentHint">
+              測驗結束且保留錄影後可按。以慢速 30fps 取樣分析，30 秒影片約需 1 分鐘，請勿離開頁面。
+            </p>
+            <p id="examFrameAnalyzeNotice" class="muted hidden">
+              逐格分析較慢，30 秒影片約需 1 分鐘，請勿離開頁面。
+            </p>
+            <div class="progress-bar hidden" id="examFrameAnalyzeProgressWrap">
+              <i id="examFrameAnalyzeProgress"></i>
+            </div>
+            <p id="examFrameAnalyzeStatus" class="status hidden" role="status"></p>
+            <button type="button" class="btn btn-secondary" id="btnExamMuseJudgment">
+              上傳 Muse 判定
+            </button>
+            <p class="muted judgment-btn-hint" id="examMuseJudgmentHint">
+              按下後下載影片與診斷檔，傳到 Muse 對話即可判定，約 5–10 分鐘回覆。
+            </p>
+            <p class="muted muse-static-limit">
+              本頁為 GitHub Pages 靜態網站，無法直接把影片上傳到 Muse 對話，也無法自動接收 Muse 判定結果，請手動傳送檔案。
+            </p>
+            <div class="muse-guide hidden" id="examMuseGuide">
+              <p class="status ok"><strong>Muse 判定步驟</strong></p>
+              <ol class="muse-steps">
+                <li>確認已下載<strong>錄影影片</strong>與<strong>診斷 JSON</strong>（若分享失敗請用下載檔）。</li>
+                <li>開啟 Muse 對話，一併附上影片與 JSON。</li>
+                <li>請 Muse 依診斷事件與設定判定<strong>右腳</strong>成功次數。</li>
+                <li>約 5–10 分鐘後於 Muse 回覆查看結果，並可於下方填入對照。</li>
+              </ol>
+              <div class="muse-answer-row">
+                <label for="examMuseRightInput">Muse 回覆右腳次數（選填，僅本機對照）</label>
+                <div class="muse-answer-controls">
+                  <input type="number" id="examMuseRightInput" min="0" step="1" placeholder="由 Muse 回覆填入" />
+                  <button type="button" class="btn btn-secondary" id="btnExamApplyMuseReply">更新 Muse 判定</button>
+                </div>
+              </div>
+            </div>
+          </div>
           <p class="muted exam-recording-note">
             錄影自倒數「開始」後起算（不含就定位與開場 5–1 倒數），便於對照計數起點。即時測驗畫面會完整顯示「定位完成」至「開始」字幕；錄影回放字幕自「開始」（時間 0）起，與語音報數／最後五秒／結果句同步。新錄影會一併保存字幕時間軸。
           </p>
@@ -297,9 +331,51 @@
           </div>
         </div>
         <div class="card hidden" id="resultCard">
-          <h2>分析結果</h2>
-          <p>右腳（計分）：<strong id="resultRight">0</strong></p>
+          <h2>分析結果（三種判定對照）</h2>
+          <div class="triple-judgment-panel" aria-live="polite">
+            <p class="triple-judgment-instant triple-judgment-instant-secondary" id="videoInstantJudgment">
+              即時判定：—（上傳影片無即時）
+            </p>
+            <div class="triple-judgment-cols">
+              <p class="triple-judgment-col" id="videoFrameJudgment">逐格判定：—</p>
+              <p class="triple-judgment-col" id="videoMuseJudgment">Muse判定：待傳送</p>
+            </div>
+          </div>
+          <p id="resultRight" class="hidden" aria-hidden="true">0</p>
           <p id="resultAnalyzeMeta" class="status muted"></p>
+          <div class="judgment-actions-card">
+            <button type="button" class="btn btn-primary" id="btnVideoFrameJudgment" disabled>
+              逐格判定
+            </button>
+            <p class="muted judgment-btn-hint" id="videoFrameJudgmentHint">
+              已選影片後可按（或先用上方「開始分析」）。慢速 30fps 取樣，30 秒影片約需 1 分鐘。
+            </p>
+            <button type="button" class="btn btn-secondary" id="btnVideoMuseJudgment" disabled>
+              上傳 Muse 判定
+            </button>
+            <p class="muted judgment-btn-hint" id="videoMuseJudgmentHint">
+              按下後下載影片與診斷檔，傳到 Muse 對話即可判定，約 5–10 分鐘回覆。
+            </p>
+            <p class="muted muse-static-limit">
+              本頁為 GitHub Pages 靜態網站，無法直接把影片上傳到 Muse 對話，也無法自動接收 Muse 判定結果，請手動傳送檔案。
+            </p>
+            <div class="muse-guide hidden" id="videoMuseGuide">
+              <p class="status ok"><strong>Muse 判定步驟</strong></p>
+              <ol class="muse-steps">
+                <li>確認已下載<strong>影片檔</strong>與<strong>診斷 JSON</strong>。</li>
+                <li>開啟 Muse 對話，一併附上影片與 JSON。</li>
+                <li>請 Muse 判定<strong>右腳</strong>成功次數。</li>
+                <li>約 5–10 分鐘後於 Muse 回覆查看，可於下方填入對照。</li>
+              </ol>
+              <div class="muse-answer-row">
+                <label for="videoMuseRightInput">Muse 回覆右腳次數（選填）</label>
+                <div class="muse-answer-controls">
+                  <input type="number" id="videoMuseRightInput" min="0" step="1" placeholder="由 Muse 回覆填入" />
+                  <button type="button" class="btn btn-secondary" id="btnVideoApplyMuseReply">更新 Muse 判定</button>
+                </div>
+              </div>
+            </div>
+          </div>
           <button type="button" class="btn btn-secondary" id="btnManualReview">
             人工檢驗與匯出
           </button>
@@ -357,6 +433,7 @@
             <li>僅計算並顯示右腳成功；左腳不計分、畫面不顯示；灰色／重啟預備跳等不計分。</li>
             <li>上傳影片預設分析整支；可勾選限制測驗秒數。手機錄影備援仍只算前 N 秒。</li>
             <li>影片分析可調方向；自動偵測若「不旋轉」站正分數 ≥ 0.55 則鎖定不旋轉。</li>
+            <li>攝影測驗結束顯示<strong>即時判定</strong>並語音報結果；<strong>逐格判定</strong>須按鈕觸發；<strong>Muse 判定</strong>須自行下載影片與診斷 JSON 傳至 Muse（靜態頁無法自動上傳或回傳）。</li>
             <li>人工檢驗可修正事件並匯出 JSON/CSV 診斷（不含影片與姓名）。</li>
             <li>測驗與回放／分析預覽會在影片上方同步語音字幕；錄影字幕自「開始」起（不含就定位與開場倒數），即時測驗畫面則含完整開場。舊版未保存時間軸或字幕軸的錄影僅能播放影片。</li>
           </ul>
@@ -370,6 +447,6 @@
       <button type="button" data-panel="help">使用說明</button>
     </nav>
 
-    <script type="module" src="app.js?v=20261227-12"></script>
+    <script type="module" src="app.js?v=20261227-13"></script>
   </body>
 </html>

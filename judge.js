@@ -860,13 +860,162 @@ export function formatVideoSampleProgressStatus({
   return `階段：${methodLabel} · 已取樣 ${sampleCount}/${targetFrames} 格 · 成功 ${successCount} 格 · ${pct}%${etaPart}`;
 }
 
-/** 攝影測驗結束後：即時成績 → 逐格分析 → 正式成績 */
+/** 攝影測驗結束後：即時成績 → 可选手動逐格分析 */
 export const EXAM_POST_RECORD_PHASE = {
   INSTANT: 'instant',
   ANALYZING: 'analyzing',
   OFFICIAL: 'official',
   FAILED: 'failed',
 };
+
+/** 第二種判定：逐格（按鈕觸發，30fps 慢速取樣） */
+export const FRAME_JUDGMENT_STATE = {
+  UNAVAILABLE: 'unavailable',
+  READY: 'ready',
+  ANALYZING: 'analyzing',
+  DONE: 'done',
+  FAILED: 'failed',
+};
+
+/** 第三種判定：Muse（靜態頁僅能下載檔案，無法自動回傳） */
+export const MUSE_JUDGMENT_STATE = {
+  PENDING: 'pending',
+  PREPARED: 'prepared',
+  ANSWERED: 'answered',
+};
+
+export function resolveFrameJudgmentState({
+  hasRecording,
+  analyzing = false,
+  failed = false,
+  frameRight,
+} = {}) {
+  if (!hasRecording) return FRAME_JUDGMENT_STATE.UNAVAILABLE;
+  if (analyzing) return FRAME_JUDGMENT_STATE.ANALYZING;
+  if (failed) return FRAME_JUDGMENT_STATE.FAILED;
+  if (frameRight != null && Number.isFinite(frameRight)) {
+    return FRAME_JUDGMENT_STATE.DONE;
+  }
+  return FRAME_JUDGMENT_STATE.READY;
+}
+
+export function canTriggerFrameJudgment(frameState) {
+  return (
+    frameState === FRAME_JUDGMENT_STATE.READY ||
+    frameState === FRAME_JUDGMENT_STATE.FAILED ||
+    frameState === FRAME_JUDGMENT_STATE.DONE
+  );
+}
+
+/**
+ * 三種判定並列顯示文案（僅右腳）。
+ * @param {'exam'|'video'} context
+ */
+export function formatTripleJudgmentDisplay({
+  instantRight,
+  frameState,
+  frameRight,
+  museState = MUSE_JUDGMENT_STATE.PENDING,
+  museRight,
+  context = 'exam',
+} = {}) {
+  let instantText;
+  if (context === 'video') {
+    instantText = '即時判定：—（上傳影片無即時）';
+  } else {
+    const n = instantRight != null && Number.isFinite(instantRight) ? instantRight : 0;
+    instantText = `即時判定：右腳 ${n} 下`;
+  }
+
+  let frameText;
+  switch (frameState) {
+    case FRAME_JUDGMENT_STATE.UNAVAILABLE:
+      frameText = '逐格判定：—（無錄影／影片）';
+      break;
+    case FRAME_JUDGMENT_STATE.READY:
+      frameText = '逐格判定：—（請按「逐格判定」）';
+      break;
+    case FRAME_JUDGMENT_STATE.ANALYZING:
+      frameText = '逐格判定：分析中…';
+      break;
+    case FRAME_JUDGMENT_STATE.FAILED:
+      frameText = '逐格判定：失敗（可重試）';
+      break;
+    case FRAME_JUDGMENT_STATE.DONE:
+      frameText = `逐格判定：右腳 ${frameRight} 下`;
+      break;
+    default:
+      frameText = '逐格判定：—';
+  }
+
+  let museText;
+  if (museState === MUSE_JUDGMENT_STATE.ANSWERED && museRight != null && Number.isFinite(museRight)) {
+    museText = `Muse判定：右腳 ${museRight} 下`;
+  } else if (museState === MUSE_JUDGMENT_STATE.PREPARED) {
+    museText = 'Muse判定：已下載檔，請傳至 Muse 對話（待回覆）';
+  } else {
+    museText = 'Muse判定：待傳送';
+  }
+
+  return {
+    instantText,
+    frameText,
+    museText,
+    instantHeadline: instantText,
+  };
+}
+
+/** 存入成績紀錄：有逐格結果則用逐格，否則即時 */
+export function resolveTripleJudgmentPersistRight({
+  instantRight = 0,
+  frameRight,
+} = {}) {
+  if (frameRight != null && Number.isFinite(frameRight)) return frameRight;
+  return instantRight;
+}
+
+export function buildMuseDiagnosticPayload({
+  exportedAt,
+  appVersion,
+  appVersionLabel,
+  durationSec,
+  sensitivity,
+  instantRight,
+  frameRight,
+  events,
+  analyzeMeta,
+  source,
+} = {}) {
+  const slimEvents = (events || []).map((e) => ({
+    time: e.time,
+    foot: e.foot,
+    judgment: e.judgment,
+    symbol: e.symbol,
+    liftHeight: e.liftHeight,
+    wristAligned: e.wristAligned,
+    confidence: e.confidence,
+    note: e.note,
+  }));
+  return {
+    schema: 'jumprope-muse-diagnostic-v1',
+    exportedAt: exportedAt || new Date().toISOString(),
+    app: {
+      version: appVersion || '',
+      label: appVersionLabel || '',
+    },
+    test: {
+      durationSec: durationSec ?? null,
+      source: source || 'exam',
+    },
+    sensitivity: sensitivity ? { ...sensitivity } : null,
+    scores: {
+      instantRight: instantRight != null ? instantRight : null,
+      frameRight: frameRight != null ? frameRight : null,
+    },
+    analyzeMeta: analyzeMeta || null,
+    events: slimEvents,
+  };
+}
 
 /**
  * 決定 UI／儲存／語音應採用哪組成績（不改判定本身）。
@@ -906,7 +1055,7 @@ export function resolveExamPostRecordScores({
         officialLeft != null && Number.isFinite(officialLeft)
           ? officialLeft
           : instantLeft,
-      announceOfficial: true,
+      announceOfficial: false,
     };
   }
 
@@ -1500,14 +1649,32 @@ export function overlayStateForUiDisplay(overlayState) {
   };
 }
 
-/** 畫面用成績列：僅右腳次數（不顯示左腳參考）。 */
+/** 畫面用成績列：僅右腳次數（三種判定版文案）。 */
 export function formatExamScoreLinesForUi(resolved) {
   const instantRight = resolved?.instantRight ?? 0;
   const displayRight = resolved?.displayRight ?? instantRight;
+  const frameRight =
+    resolved?.showOfficial &&
+    resolved?.displayRight != null &&
+    Number.isFinite(resolved.displayRight)
+      ? resolved.displayRight
+      : null;
+  const triple = formatTripleJudgmentDisplay({
+    instantRight,
+    frameState:
+      frameRight != null
+        ? FRAME_JUDGMENT_STATE.DONE
+        : FRAME_JUDGMENT_STATE.READY,
+    frameRight,
+    museState: MUSE_JUDGMENT_STATE.PENDING,
+    context: 'exam',
+  });
   return {
-    instantLine: `即時成績：右腳 ${instantRight}`,
-    officialLine: `正式成績（逐格分析）：右腳 ${displayRight}`,
-    resultLine: `右腳（計分）：${displayRight}`,
+    instantLine: triple.instantText,
+    officialLine: triple.frameText,
+    resultLine: frameRight != null ? triple.frameText : triple.instantText,
+    frameLine: triple.frameText,
+    museLine: triple.museText,
   };
 }
 

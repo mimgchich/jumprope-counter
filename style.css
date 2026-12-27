@@ -793,3 +793,103 @@ nav.bottom-nav button.active {
 .hidden {
   display: none !important;
 }
+
+.triple-judgment-panel {
+  margin: 0 0 14px;
+  padding: 14px 12px;
+  border-radius: 12px;
+  background: #0b1220;
+  border: 1px solid #334155;
+}
+
+.triple-judgment-instant {
+  margin: 0 0 12px;
+  font-size: clamp(1.35rem, 6.5vw, 1.85rem);
+  font-weight: 800;
+  line-height: 1.3;
+  text-align: center;
+  color: var(--accent2);
+}
+
+.triple-judgment-instant-secondary {
+  font-size: clamp(1rem, 4.5vw, 1.15rem);
+  color: var(--muted);
+  font-weight: 700;
+}
+
+.triple-judgment-cols {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.triple-judgment-col {
+  margin: 0;
+  padding: 10px 8px;
+  border-radius: 10px;
+  background: #15202b;
+  font-size: clamp(0.82rem, 3.8vw, 0.95rem);
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: center;
+}
+
+.judgment-actions-card {
+  margin: 12px 0 8px;
+}
+
+.judgment-actions-card .btn-primary {
+  margin-top: 0;
+}
+
+.judgment-btn-hint {
+  margin: 4px 0 12px;
+  font-size: 0.84rem;
+  line-height: 1.45;
+}
+
+.muse-static-limit {
+  font-size: 0.84rem;
+  line-height: 1.45;
+  margin: 0 0 10px;
+  color: #fde68a;
+}
+
+.muse-guide {
+  margin: 10px 0 0;
+  padding: 12px;
+  border-radius: 12px;
+  background: #0b1220;
+  border: 1px solid #334155;
+}
+
+.muse-steps {
+  margin: 8px 0 12px;
+  padding-left: 1.2rem;
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+
+.muse-answer-row label {
+  margin-top: 4px;
+}
+
+.muse-answer-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: stretch;
+  margin-top: 8px;
+}
+
+.muse-answer-controls input[type="number"] {
+  flex: 1 1 8rem;
+  min-width: 0;
+}
+
+.muse-answer-controls .btn {
+  flex: 1 1 8rem;
+  margin: 0;
+  padding: 14px 12px;
+  font-size: 0.95rem;
+}
