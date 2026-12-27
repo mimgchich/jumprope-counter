@@ -243,13 +243,15 @@ function footPeaks(frames, ankleIndex, hipIndex, liftThresh) {
     if (v <= sm[i - 1] || v <= sm[i + 1]) continue;
     const valley = localValley(sm, i);
     const liftHeight = v - valley;
-    if (liftHeight < liftThresh * 0.85) continue;
+    if (liftHeight < liftThresh * 0.72) continue;
+    const weakPeak = liftHeight < liftThresh * 0.85;
     rawPeaks.push({
       index: i,
       time: times[i],
       liftHeight,
       rawLift: v,
       groundRef: ground,
+      weakPeak,
     });
   }
   const peaks = filterPeaksMinInterval(rawPeaks);
@@ -479,6 +481,11 @@ export function analyzeJumpSequence(frames, options = {}) {
       note = '測驗第一跳';
     }
 
+    if (peak.weakPeak && judgment === JUDGE.SUCCESS) {
+      judgment = JUDGE.UNKNOWN;
+      note = '抬幅較小待節奏確認';
+    }
+
     const ev = {
       time: peak.time,
       foot: peak.foot,
@@ -490,6 +497,8 @@ export function analyzeJumpSequence(frames, options = {}) {
       confidence: conf,
       sensitivity: { ...sens },
       note,
+      weakPeak: !!peak.weakPeak,
+      frameIndex: peak.index,
     };
     ev.symbol = symbolFor(ev);
 
@@ -622,7 +631,93 @@ export function analyzeJumpSequence(frames, options = {}) {
     didRescue = true;
   }
 
-  if (didRescue || didSimultaneousFix) {
+  const FAST_SAME_FOOT_MIN_SEC = 0.35;
+  const FAST_SAME_FOOT_MAX_SEC = 0.65;
+  const FAST_SAME_FOOT_DELTA_MAX_SEC = 0.2;
+  const FAST_WRIST_WINDOW_SEC = 0.3;
+  const FAST_ANCHOR_WINDOW_SEC = 1.5;
+  const FAST_RESCUE_LIFT_FACTOR = 0.72;
+  const FAST_RESCUE_MAX_ROUNDS = 4;
+  const wristSmMed = median(wrist.sm) || 0.002;
+
+  function sameFootEventIndex(i, direction) {
+    const foot = events[i].foot;
+    if (direction < 0) {
+      for (let j = i - 1; j >= 0; j--) {
+        if (events[j].foot === foot) return j;
+      }
+    } else {
+      for (let j = i + 1; j < events.length; j++) {
+        if (events[j].foot === foot) return j;
+      }
+    }
+    return -1;
+  }
+
+  function wristEnergyStrongNear(ev) {
+    const t = ev.time;
+    let maxSm = 0;
+    for (let j = 0; j < frames.length; j++) {
+      if (Math.abs(frames[j].t - t) > FAST_WRIST_WINDOW_SEC) continue;
+      maxSm = Math.max(maxSm, wrist.sm[j] ?? 0);
+    }
+    return maxSm >= wristSmMed * 0.9;
+  }
+
+  function sameFootSuccessAnchorCount(i) {
+    const foot = events[i].foot;
+    const t = events[i].time;
+    let n = 0;
+    for (let j = 0; j < events.length; j++) {
+      const e = events[j];
+      if (e.foot !== foot || e.judgment !== JUDGE.SUCCESS) continue;
+      if (Math.abs(e.time - t) <= FAST_ANCHOR_WINDOW_SEC) n++;
+    }
+    return n;
+  }
+
+  function qualifiesFastSameFootRhythmRescue(i) {
+    const e = events[i];
+    if (e.judgment === JUDGE.SUCCESS) return false;
+    if (nearRhythmDisruption(i)) return false;
+    if (e.note === '雙腳同時落地不計') return false;
+    if (e.confidence < minConf) return false;
+    if (e.liftHeight < sens.liftThresholdPct * FAST_RESCUE_LIFT_FACTOR) return false;
+
+    const prevI = sameFootEventIndex(i, -1);
+    const nextI = sameFootEventIndex(i, 1);
+    if (prevI < 0 || nextI < 0) return false;
+
+    const d1 = e.time - events[prevI].time;
+    const d2 = events[nextI].time - e.time;
+    if (d1 < FAST_SAME_FOOT_MIN_SEC || d1 > FAST_SAME_FOOT_MAX_SEC) return false;
+    if (d2 < FAST_SAME_FOOT_MIN_SEC || d2 > FAST_SAME_FOOT_MAX_SEC) return false;
+    if (Math.abs(d1 - d2) > FAST_SAME_FOOT_DELTA_MAX_SEC) return false;
+
+    if (e.weakPeak) {
+      const prevOk = events[prevI].judgment === JUDGE.SUCCESS;
+      const nextOk = events[nextI].judgment === JUDGE.SUCCESS;
+      if (!prevOk && !nextOk) return false;
+    }
+
+    if (!wristEnergyStrongNear(e)) return false;
+    if (sameFootSuccessAnchorCount(i) < 2) return false;
+    return true;
+  }
+
+  let didFastRescue = false;
+  for (let round = 0; round < FAST_RESCUE_MAX_ROUNDS; round++) {
+    let changed = false;
+    for (let i = 0; i < events.length; i++) {
+      if (!qualifiesFastSameFootRhythmRescue(i)) continue;
+      applyRhythmRescue(i);
+      didFastRescue = true;
+      changed = true;
+    }
+    if (!changed) break;
+  }
+
+  if (didRescue || didSimultaneousFix || didFastRescue) {
     const recount = countScoreFromEvents(events);
     rightSuccessCount = recount.rightSuccessCount;
     leftReferenceCount = recount.leftReferenceCount;

@@ -1202,6 +1202,168 @@ function testNumberToZhMatchesVoice() {
   console.log('OK 字幕：中文數字與結果句');
 }
 
+/** 同腳峰值間隔約 0.45 秒（快段） */
+const FAST_SAME_FOOT_INTERVAL_SEC = 0.45;
+const FAST_SEGMENT_HZ = 1 / FAST_SAME_FOOT_INTERVAL_SEC;
+
+function framesFastSegmentWeakRightMissed(opts = {}) {
+  const {
+    durationSec = 10,
+    fps = 30,
+    weakRightWindow = null,
+    rightLiftScale = 1,
+    wristPhaseOffset = false,
+  } = opts;
+  const frames = [];
+  const dt = 1 / fps;
+  let phase = 0;
+  for (let t = 0; t <= durationSec; t += dt) {
+    phase += Math.PI * 2 * FAST_SEGMENT_HZ * dt;
+    let rightScale = rightLiftScale;
+    let wristAmp = 0.04;
+    const wristPhase = phase * 2 + (wristPhaseOffset && Math.sin(phase) > 0.3 ? 0.55 : 0);
+    if (
+      weakRightWindow &&
+      t >= weakRightWindow[0] &&
+      t < weakRightWindow[1] &&
+      Math.sin(phase) > 0.25
+    ) {
+      rightScale = 0.55;
+    }
+    if (wristPhaseOffset && Math.sin(phase) > 0.55) {
+      wristAmp = 0.004;
+    }
+    const rightLift = Math.max(0, Math.sin(phase)) * 0.08 * rightScale;
+    const leftLift = Math.max(0, Math.sin(phase + Math.PI)) * 0.08;
+    frames.push(synthFrame(t, { leftLift, rightLift, wristPhase, wristAmp }));
+  }
+  return frames;
+}
+
+function testFastSegmentWeakRightRhythmRescue() {
+  const frames = framesFastSegmentWeakRightMissed({
+    durationSec: 12,
+    weakRightWindow: [4.2, 4.65],
+    wristPhaseOffset: true,
+  });
+  const r = analyzeJumpSequence(frames, { windowEndSec: 12 });
+  const rescued = r.events.filter(
+    (e) =>
+      e.foot === 'right' &&
+      e.judgment === JUDGE.SUCCESS &&
+      e.note === '交替節奏吻合' &&
+      e.time >= 4.15 &&
+      e.time <= 4.7
+  );
+  assert(
+    rescued.length >= 1,
+    `快段弱右腳峰值應被同腳節奏救援，得 ${rescued.length} 筆`
+  );
+  const weakInWindow = r.events.filter(
+    (e) =>
+      e.foot === 'right' &&
+      e.weakPeak &&
+      e.time >= 4.15 &&
+      e.time <= 4.7
+  );
+  assert(weakInWindow.length >= 1, '窗內應至少一筆 weakPeak 右腳事件');
+  assert(
+    rescued.some((e) => e.weakPeak),
+    '救援目標應含弱峰值標記'
+  );
+  assert(
+    r.rightSuccessCount >= 8,
+    `救援後快段右腳計數應充足，得 ${r.rightSuccessCount}`
+  );
+  console.log(
+    `OK 快段同腳節奏救援弱右腳（救援窗內=${rescued.length} 右腳=${r.rightSuccessCount}）`
+  );
+}
+
+function testWeakPeakIsolatedNoRescueNoDirectSuccess() {
+  const frames = [];
+  const dt = 1 / 30;
+  let phase = 0;
+  const hz = 1.25;
+  for (let t = 0; t <= 8; t += dt) {
+    phase += Math.PI * 2 * hz * dt;
+    let rightLift = Math.max(0, Math.sin(phase)) * 0.08;
+    if (t >= 3.35 && t < 3.55 && Math.sin(phase) > 0.3) {
+      rightLift *= 0.4;
+    }
+    const leftLift = Math.max(0, Math.sin(phase + Math.PI)) * 0.08;
+    frames.push(
+      synthFrame(t, {
+        leftLift,
+        rightLift,
+        wristPhase: phase * 2,
+        wristAmp: 0.04,
+      })
+    );
+  }
+  const r = analyzeJumpSequence(frames, {
+    windowEndSec: 8,
+    sensitivity: { liftThresholdPct: 0.065 },
+  });
+  const isolated = r.events.filter(
+    (e) =>
+      e.foot === 'right' &&
+      e.weakPeak &&
+      e.time >= 3.25 &&
+      e.time <= 3.55
+  );
+  assert(isolated.length >= 1, '應產生弱峰值右腳事件');
+  for (const e of isolated) {
+    assert(
+      e.judgment !== JUDGE.SUCCESS,
+      `孤立弱峰值不應直接成功，得 ${e.judgment} note=${e.note}`
+    );
+    assert(
+      e.note !== '交替節奏吻合',
+      '無規律同腳鏈不應節奏救援'
+    );
+  }
+  console.log('OK 孤立弱峰值不救援、不直接成功');
+}
+
+function testFastRhythmRescueNotOnSimultaneousLanding() {
+  const frames = simultaneousBothFeet(5, FAST_SEGMENT_HZ, 30);
+  const r = analyzeJumpSequence(frames, { windowEndSec: 5 });
+  const rescued = r.events.filter((e) => e.note === '交替節奏吻合');
+  assert(rescued.length === 0, `同時落地不應快段節奏救援，得 ${rescued.length} 筆`);
+  const gray = r.events.filter((e) => e.note.includes('同時落地'));
+  assert(gray.length >= 2, '應標記同時落地');
+  console.log('OK 快段：同時落地不被節奏救援');
+}
+
+function testFastRhythmRescueNotOnLowWristStepping() {
+  const rebuilt = [];
+  const dt = 1 / 30;
+  let phase = 0;
+  for (let t = 0; t <= 6; t += dt) {
+    phase += Math.PI * 2 * FAST_SEGMENT_HZ * dt;
+    let rightScale = t >= 2 && t < 3.5 && Math.sin(phase) > 0.25 ? 0.55 : 1;
+    const rightLift = Math.max(0, Math.sin(phase)) * 0.08 * rightScale;
+    const leftLift = Math.max(0, Math.sin(phase + Math.PI)) * 0.08;
+    rebuilt.push(
+      synthFrame(t, {
+        leftLift,
+        rightLift,
+        wristPhase: 0,
+        wristAmp: 0.001,
+      })
+    );
+  }
+  const r = analyzeJumpSequence(rebuilt, { windowEndSec: 6 });
+  const rescued = r.events.filter((e) => e.note === '交替節奏吻合');
+  assert(
+    rescued.length === 0,
+    `踏步低手腕能量不應快段救援，得 ${rescued.length} 筆`
+  );
+  assert(r.rightSuccessCount === 0, `踏步不計分，得 ${r.rightSuccessCount}`);
+  console.log('OK 快段：低手腕能量窗不救援');
+}
+
 function testFirstJumpCounts() {
   const frames = [];
   const dt = 1 / 30;
@@ -1251,6 +1413,10 @@ function run() {
   testWideRhythmSandwichNoRescue();
   testTrueStuckNeighborIntervalNoRescue();
   testSimultaneousLandingNoRhythmRescue();
+  testFastSegmentWeakRightRhythmRescue();
+  testWeakPeakIsolatedNoRescueNoDirectSuccess();
+  testFastRhythmRescueNotOnSimultaneousLanding();
+  testFastRhythmRescueNotOnLowWristStepping();
   testExamTimeWindowExcludesOutside();
   testContainLayoutAndMirror();
   testAnalysisRotationToVideoNorm();
