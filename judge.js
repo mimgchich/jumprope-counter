@@ -529,7 +529,6 @@ export function analyzeJumpSequence(frames, options = {}) {
   }
 
   const RESCUE_NEIGHBOR_MAX_SEC = 0.42;
-  const RESCUE_MIN_CANDIDATES = 4;
   const RESCUE_LIFT_FACTOR = 0.75;
 
   function sandwichedByOtherFootSuccess(i) {
@@ -561,22 +560,9 @@ export function analyzeJumpSequence(frames, options = {}) {
   }
 
   let didRescue = false;
-  const rescueIndices = [];
   for (let i = 0; i < events.length; i++) {
     const e = events[i];
-    if (e.judgment !== JUDGE.STUCK) continue;
-    if (!meetsRescueLiftAndConf(e)) continue;
-    if (!sandwichedByOtherFootSuccess(i)) continue;
-    rescueIndices.push(i);
-  }
-  if (rescueIndices.length >= RESCUE_MIN_CANDIDATES) {
-    for (const i of rescueIndices) applyRhythmRescue(i);
-    didRescue = true;
-  }
-
-  for (let i = 0; i < events.length; i++) {
-    const e = events[i];
-    if (e.judgment !== JUDGE.UNKNOWN) continue;
+    if (e.judgment !== JUDGE.STUCK && e.judgment !== JUDGE.UNKNOWN) continue;
     if (!meetsRescueLiftAndConf(e)) continue;
     if (!sandwichedByOtherFootSuccess(i)) continue;
     applyRhythmRescue(i);

@@ -26,7 +26,7 @@ import {
   footMarkerOutsideClassForFoot,
   FOOT_MARKER_OUTSIDE_CLASSES,
   applyFootMarkerToElement,
-} from './judge.js?v=20261227-6';
+} from './judge.js?v=20261227-8';
 
 const STORAGE_SENS = 'jumprope-sensitivity-v1';
 const STORAGE_RECORDS = 'jumprope-records-v1';
@@ -85,7 +85,7 @@ const FULL_BODY_LANDMARKS = [0, 11, 12, 15, 16, 23, 24, 27, 28];
 let examPreviewRaf = null;
 let examCounting = false;
 let examPhase = EXAM_PHASE.IDLE;
-/** @type {null | { id: number, cancelled: boolean, timers: number[], stableSince: number | null, manualBypass: boolean, voiceWarned: boolean, endCountSpoken: Set<number>, inLastFive: boolean, pendingLiveCount: number | null, liveCountSpeaking: boolean, lastHudRightCount: number, lastAnnouncedLiveMilestone: number, lastOverlayEventIndex: number }} */
+/** @type {null | { id: number, cancelled: boolean, timers: number[], stableSince: number | null, manualBypass: boolean, voiceWarned: boolean, endCountSpoken: Set<number>, inLastFive: boolean, pendingLiveCount: number | null, liveCountSpeaking: boolean, lastHudRightCount: number, lastAnnouncedLiveMilestone: number }} */
 let examSession = null;
 let examStartMedia = 0;
 let examOffscreenCanvas = null;
@@ -696,7 +696,6 @@ function newExamSession() {
     liveCountSpeaking: false,
     finalizing: false,
     positionTimeoutId: null,
-    lastOverlayEventIndex: -1,
     preCountdownAnchorMs: null,
     countingAnchorMs: null,
     countingStopSec: null,
@@ -1080,37 +1079,30 @@ function attachReplayTimelineSync(
 function updateExamPreviewOverlays(result) {
   if (examPhase !== EXAM_PHASE.COUNTING) return;
 
+  const events = result.events ?? [];
+  const overlayState = computeReplayOverlayFromEvents(events, Number.POSITIVE_INFINITY);
+
   const top = $('examLiveTopCounts');
   const topRight = $('examTopRightCount');
   const topLeft = $('examTopLeftCount');
   if (top && topRight && topLeft) {
     top.classList.remove('hidden');
-    topRight.textContent = `右腳 ${result.rightSuccessCount}`;
-    topLeft.textContent = `左腳 ${result.leftReferenceCount}`;
+    topRight.textContent = `右腳 ${overlayState.rightSuccessCount}`;
+    topLeft.textContent = `左腳 ${overlayState.leftReferenceCount}`;
     applyTopCountFootColorClasses(topRight, topLeft);
   }
 
   const markersWrap = $('examFootMarkers');
-  if (markersWrap) markersWrap.classList.remove('hidden');
-
-  if (!examSession) return;
-  const events = result.events;
-  const startIdx = examSession.lastOverlayEventIndex + 1;
-  if (startIdx >= events.length) return;
-
-  for (let i = startIdx; i < events.length; i++) {
-    const ev = events[i];
-    const el = examFootMarkerElForAnatomicalFoot(ev.foot);
-    if (!el) continue;
-    if (ev.judgment === JUDGE.SUCCESS || ev.judgment === JUDGE.STUCK) {
-      const partialOverlay = computeReplayOverlayFromEvents(
-        events.slice(0, i + 1),
-        Number.POSITIVE_INFINITY
-      );
-      applyFootMarkerToElement(el, partialOverlay.markers[ev.foot], ev.foot);
+  if (markersWrap) {
+    markersWrap.classList.remove('hidden');
+    const mirror = examPreviewMirrorX();
+    for (const foot of ['left', 'right']) {
+      const el = footMarkerElInContainer(markersWrap, foot, mirror);
+      if (!el) continue;
+      applyFootMarkerToElement(el, overlayState.markers[foot], foot);
     }
   }
-  examSession.lastOverlayEventIndex = events.length - 1;
+
   positionLiveExamFootMarkers(lastExamOverlayLandmarks);
 }
 
@@ -2655,7 +2647,6 @@ function beginCountingPhase() {
   examSession.inLastFive = false;
   examSession.lastHudRightCount = 0;
   examSession.lastAnnouncedLiveMilestone = 0;
-  examSession.lastOverlayEventIndex = -1;
   examSession.countingAnchorMs = performance.now();
   state.examCountingStopSec = null;
   examSession.countingStopSec = null;

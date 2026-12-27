@@ -451,7 +451,7 @@ function testIsolatedUnknownNoRescue() {
   console.log('OK 未夾住 unknown 不救援');
 }
 
-function testIsolatedStuckNoRescue() {
+function framesBriefRightStuckWristBad(tEnd = 2.95) {
   const frames = [];
   const dt = 1 / 30;
   const hz = 1.25;
@@ -461,20 +461,121 @@ function testIsolatedStuckNoRescue() {
     const rightLift = Math.max(0, Math.sin(phase)) * 0.08;
     let wristAmp = 0.04;
     const wristPhase = phase * 2;
-    if (t >= 2 && t < 2.95 && Math.sin(phase) > 0.65) {
+    if (t >= 2 && t < tEnd && Math.sin(phase) > 0.65) {
       wristAmp = 0.004;
     }
     const leftLift = Math.max(0, Math.sin(phase + Math.PI)) * 0.08;
     frames.push(synthFrame(t, { leftLift, rightLift, wristPhase, wristAmp }));
   }
+  return frames;
+}
+
+function testIsolatedOneStuckSandwichedRescue() {
+  const r = analyzeJumpSequence(framesBriefRightStuckWristBad(), {
+    windowEndSec: 8,
+  });
+  const rescued = r.events.filter(
+    (e) => e.foot === 'right' && e.note === '交替節奏吻合'
+  );
+  assert(rescued.length === 1, `孤立 1 筆卡繩應救援，得 ${rescued.length} 筆`);
+  const idx = r.events.indexOf(rescued[0]);
+  const prev = r.events[idx - 1];
+  const next = r.events[idx + 1];
+  assert(
+    prev?.judgment === JUDGE.SUCCESS &&
+      prev.foot === 'left' &&
+      next?.judgment === JUDGE.SUCCESS &&
+      next.foot === 'left',
+    '應由左腳成功前後夾住'
+  );
+  assert(
+    rescued[0].time - prev.time <= 0.42 && next.time - rescued[0].time <= 0.42,
+    '鄰居間隔應 <= 0.42 秒'
+  );
+  assert(
+    rescued[0].time >= 2.4 && rescued[0].time <= 2.8,
+    `救援應落在短暫相位窗，得 ${rescued[0].time.toFixed(2)}`
+  );
+  console.log('OK 孤立 1 筆卡繩夾住救援');
+}
+
+function testTwoIsolatedStuckSandwichedRescue() {
+  const frames = [];
+  const dt = 1 / 30;
+  const hz = 1.25;
+  let phase = 0;
+  for (let t = 0; t <= 8; t += dt) {
+    phase += Math.PI * 2 * hz * dt;
+    const rightLift = Math.max(0, Math.sin(phase)) * 0.08;
+    const leftLift = Math.max(0, Math.sin(phase + Math.PI)) * 0.08;
+    let wristAmp = 0.04;
+    const wristPhase = phase * 2;
+    if (
+      (t >= 2.35 && t < 2.7 && Math.sin(phase) > 0.65) ||
+      (t >= 3.15 && t < 3.5 && Math.sin(phase) > 0.65)
+    ) {
+      wristAmp = 0.004;
+    }
+    frames.push(synthFrame(t, { leftLift, rightLift, wristPhase, wristAmp }));
+  }
   const r = analyzeJumpSequence(frames, { windowEndSec: 8 });
+  const rescued = r.events.filter(
+    (e) => e.foot === 'right' && e.note === '交替節奏吻合'
+  );
+  assert(rescued.length === 2, `2 筆卡繩應救援，得 ${rescued.length} 筆`);
+  const times = rescued.map((e) => e.time).sort((a, b) => a - b);
+  assert(
+    times[0] >= 2.4 && times[0] <= 2.75 && times[1] >= 3.2 && times[1] <= 3.55,
+    `救援時刻應落在兩段窗內，得 ${times.map((x) => x.toFixed(2)).join(', ')}`
+  );
+  console.log('OK 2 筆卡繩夾住救援');
+}
+
+function testTrueStuckNeighborIntervalNoRescue() {
+  const frames = [];
+  const dt = 1 / 30;
+  let phase = 0;
+  for (let t = 0; t <= 6; t += dt) {
+    phase += Math.PI * 2 * 1.2 * dt;
+    const rightLift = Math.max(0, Math.sin(phase)) * 0.08;
+    let wristAmp = 0.04;
+    if (Math.sin(phase) > 0.65) {
+      wristAmp = 0.004;
+    }
+    const leftLift = Math.max(0, Math.sin(phase + Math.PI)) * 0.08;
+    frames.push(synthFrame(t, { leftLift, rightLift, wristPhase: phase * 2, wristAmp }));
+  }
+  const r = analyzeJumpSequence(frames, { windowEndSec: 6 });
   const rescued = r.events.filter((e) => e.note === '交替節奏吻合');
   const rightStuck = r.events.filter(
     (e) => e.foot === 'right' && e.judgment === JUDGE.STUCK
   );
-  assert(rescued.length === 0, `孤立卡繩不應救援，得救援 ${rescued.length} 筆`);
-  assert(rightStuck.length >= 1, '應保留至少一筆孤立右腳卡繩');
-  console.log('OK 孤立卡繩不救援');
+  assert(rescued.length === 0, `真卡繩不應節奏救援，得 ${rescued.length} 筆`);
+  assert(rightStuck.length >= 2, `應保留多筆右腳卡繩，得 ${rightStuck.length}`);
+  const notSandwichRescuable = rightStuck.some((e) => {
+    const idx = r.events.indexOf(e);
+    const prev = r.events[idx - 1];
+    const next = r.events[idx + 1];
+    if (!prev || !next) return true;
+    if (prev.judgment !== JUDGE.SUCCESS || prev.foot !== 'left') return true;
+    if (next.judgment !== JUDGE.SUCCESS || next.foot !== 'left') return true;
+    if (e.time - prev.time > 0.42 || next.time - e.time > 0.42) return true;
+    return false;
+  });
+  assert(notSandwichRescuable, '應存在不符合夾住救援條件之卡繩');
+  console.log('OK 真卡繩鄰居間隔過大不救援');
+}
+
+function testSimultaneousLandingNoRhythmRescue() {
+  const frames = simultaneousBothFeet();
+  const r = analyzeJumpSequence(frames, { windowEndSec: 4 });
+  const rescued = r.events.filter((e) => e.note === '交替節奏吻合');
+  assert(rescued.length === 0, `同時落地不應節奏救援，得 ${rescued.length} 筆`);
+  const grayPair = r.events.filter(
+    (e) => e.judgment === JUDGE.GRAY && e.note.includes('同時落地')
+  );
+  assert(grayPair.length >= 2, '應有同時落地灰階事件');
+  console.log('OK 同時落地不節奏救援');
 }
 
 function testExamTimeWindowExcludesOutside() {
@@ -569,6 +670,59 @@ function testRecordingHasSavedTimelineBoundary() {
     '有事件亦為已保存'
   );
   console.log('OK 錄影時間軸邊界：僅陣列視為已保存');
+}
+
+function assertOverlayTopMarkerCountsSynced(overlay, label = '') {
+  const prefix = label ? `${label}：` : '';
+  for (const [foot, topCount] of [
+    ['right', overlay.rightSuccessCount],
+    ['left', overlay.leftReferenceCount],
+  ]) {
+    const m = overlay.markers[foot];
+    if (m.kind === 'empty') continue;
+    assert(
+      m.count === topCount,
+      `${prefix}${foot} 腳邊 ${m.count} 應與上方累積 ${topCount} 一致`
+    );
+  }
+}
+
+/** 救援回溯改判舊事件後，全量 overlay 上方次數與腳邊數字應同源一致 */
+function testRescueBacktrackOverlayTopMarkerSync() {
+  const r = analyzeJumpSequence(framesBriefRightStuckWristBad(), {
+    windowEndSec: 8,
+  });
+  const rescued = r.events.filter(
+    (e) => e.foot === 'right' && e.note === '交替節奏吻合'
+  );
+  assert(rescued.length >= 1, `應有救援改判，得 ${rescued.length} 筆`);
+  const overlay = computeReplayOverlayFromEvents(r.events, Number.POSITIVE_INFINITY);
+  assert(
+    overlay.rightSuccessCount === r.rightSuccessCount,
+    `overlay 右腳應等於分析結果 ${r.rightSuccessCount}，得 ${overlay.rightSuccessCount}`
+  );
+  assert(
+    overlay.leftReferenceCount === r.leftReferenceCount,
+    `overlay 左腳應等於分析結果 ${r.leftReferenceCount}，得 ${overlay.leftReferenceCount}`
+  );
+  assertOverlayTopMarkerCountsSynced(overlay, '救援後');
+
+  const stuckIdx = r.events.findIndex(
+    (e) => e.foot === 'right' && e.judgment === JUDGE.STUCK
+  );
+  if (stuckIdx >= 0) {
+    const backtracked = r.events.map((e, i) =>
+      i === stuckIdx
+        ? { ...e, judgment: JUDGE.SUCCESS, note: '交替節奏吻合' }
+        : e
+    );
+    const after = computeReplayOverlayFromEvents(
+      backtracked,
+      Number.POSITIVE_INFINITY
+    );
+    assertOverlayTopMarkerCountsSynced(after, '手動回溯改判後');
+  }
+  console.log('OK 救援回溯後 overlay 上下數字一致');
 }
 
 function testReplayOverlayBeforeStart() {
@@ -1030,7 +1184,11 @@ function run() {
   testSystematicRightPhaseRescue();
   testIsolatedUnknownRescue();
   testIsolatedUnknownNoRescue();
-  testIsolatedStuckNoRescue();
+  testIsolatedOneStuckSandwichedRescue();
+  testRescueBacktrackOverlayTopMarkerSync();
+  testTwoIsolatedStuckSandwichedRescue();
+  testTrueStuckNeighborIntervalNoRescue();
+  testSimultaneousLandingNoRhythmRescue();
   testExamTimeWindowExcludesOutside();
   testContainLayoutAndMirror();
   testAnalysisRotationToVideoNorm();
