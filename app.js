@@ -26,7 +26,15 @@ import {
   footMarkerOutsideClassForFoot,
   FOOT_MARKER_OUTSIDE_CLASSES,
   applyFootMarkerToElement,
-} from './judge.js?v=20261227-10';
+  VIDEO_SAMPLE_PLAYBACK_RATE,
+  VIDEO_SAMPLE_SLOW_NOTICE,
+  videoSampleTargetFrameCount,
+  videoSampleStallTimeoutMs,
+  videoSampleStallBumpTimeoutMs,
+  formatVideoSampleProgressStatus,
+  EXAM_POST_RECORD_PHASE,
+  resolveExamPostRecordScores,
+} from './judge.js?v=20261227-11';
 
 const STORAGE_SENS = 'jumprope-sensitivity-v1';
 const STORAGE_RECORDS = 'jumprope-records-v1';
@@ -207,6 +215,9 @@ const state = {
   recordingError: null,
   examRecordingStopPromise: null,
   examCountingStopSec: null,
+  examPostRecordPhase: EXAM_POST_RECORD_PHASE.INSTANT,
+  examPostRecordAnalyzing: false,
+  lastExamSavedRecordingId: null,
   examRunning: false,
   landmarkBuffer: [],
   events: [],
@@ -1824,7 +1835,7 @@ async function pruneRecordingsInIdb(db) {
 }
 
 async function saveExamRecordingToIdb(blob, result, ankleTrajectory) {
-  if (recordingStorage.mode !== 'idb' || !blob?.size) return false;
+  if (recordingStorage.mode !== 'idb' || !blob?.size) return null;
   const mime = state.examRecordingMime || blob.type || 'video/webm';
   const entry = {
     id: Date.now(),
@@ -1852,18 +1863,106 @@ async function saveExamRecordingToIdb(blob, result, ankleTrajectory) {
   const db = await openRecordingDb();
   if (!db) {
     recordingStorage.mode = 'unavailable';
-    return false;
+    return null;
   }
   try {
     const tx = db.transaction(RECORDING_STORE_NAME, 'readwrite');
     tx.objectStore(RECORDING_STORE_NAME).put(entry);
     await idbTxComplete(tx);
     await pruneRecordingsInIdb(db);
-    return true;
+    return entry.id;
   } catch {
     recordingStorage.mode = 'unavailable';
+    return null;
+  }
+}
+
+async function updateExamRecordingAnalysisInIdb(
+  id,
+  result,
+  ankleTrajectory,
+  elapsedSec
+) {
+  if (recordingStorage.mode !== 'idb' || id == null) return false;
+  const row = await getRecordingRowFromIdb(id);
+  if (!row) return false;
+  row.rightCount = result.rightSuccessCount;
+  row.leftCount = result.leftReferenceCount;
+  row.timeline = slimTimelineEvents(result.events);
+  row.ankleTrajectory = Array.isArray(ankleTrajectory) ? ankleTrajectory : [];
+  row.subtitles = buildRecordingSubtitleTimeline({
+    durationSec: state.durationSec,
+    events: result.events,
+    rightCount: result.rightSuccessCount,
+    elapsedSec: elapsedSec ?? state.examCountingStopSec ?? state.durationSec,
+    includeResultSubtitle: true,
+  });
+  row.filename = formatExamRecordingFilename(
+    state.durationSec,
+    result.rightSuccessCount,
+    row.mime || state.examRecordingMime
+  );
+  const db = await openRecordingDb();
+  if (!db) return false;
+  try {
+    const tx = db.transaction(RECORDING_STORE_NAME, 'readwrite');
+    tx.objectStore(RECORDING_STORE_NAME).put(row);
+    await idbTxComplete(tx);
+    return true;
+  } catch {
     return false;
   }
+}
+
+function applyExamPostRecordScoreUi(resolved) {
+  const instantRight = $('examInstantRight');
+  const instantLeft = $('examInstantLeft');
+  const officialLine = $('examOfficialScoreLine');
+  const analyzeStatus = $('examFrameAnalyzeStatus');
+  const analyzeNotice = $('examFrameAnalyzeNotice');
+  const analyzeProgWrap = $('examFrameAnalyzeProgressWrap');
+  if (instantRight) instantRight.textContent = resolved.instantRight;
+  if (instantLeft) instantLeft.textContent = resolved.instantLeft;
+  if (officialLine) {
+    officialLine.classList.toggle('hidden', !resolved.showOfficial);
+  }
+  $('examResultRight').textContent = resolved.displayRight;
+  $('examResultLeft').textContent = resolved.displayLeft;
+  $('resultRight').textContent = resolved.displayRight;
+  $('resultLeft').textContent = resolved.displayLeft;
+  if (resolved.analyzing) {
+    analyzeNotice?.classList.remove('hidden');
+    analyzeProgWrap?.classList.remove('hidden');
+    analyzeStatus?.classList.remove('hidden');
+  } else {
+    analyzeNotice?.classList.add('hidden');
+    analyzeProgWrap?.classList.add('hidden');
+    if (!resolved.failed) analyzeStatus?.classList.add('hidden');
+  }
+}
+
+function scheduleExamRepositioningAfterAnalysis(mode = 'complete') {
+  const camStatus = $('cameraStatus');
+  if (camStatus) {
+    camStatus.textContent =
+      mode === 'early'
+        ? '測驗已提早結束。可查看下方結果與錄影；若要再測一次請稍候自動重新就定位。'
+        : '測驗已結束。預覽保留供確認站位；可查看下方結果與錄影回放。';
+    camStatus.classList.add('ok');
+  }
+  setTimeout(() => {
+    if (
+      state.stream &&
+      state.modelReady &&
+      !state.examRunning &&
+      !state.examPostRecordAnalyzing
+    ) {
+      beginPositioningPhase();
+    }
+  }, 1500);
+  requestAnimationFrame(() => {
+    $('examResultCard')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  });
 }
 
 async function getRecordingBlobFromIdb(id) {
@@ -2352,7 +2451,13 @@ const ANALYZE_PLAYBACK_CAMERA_FACING = 'environment';
 
 function createAnalyzeIncrementalOverlayUpdater(
   video,
-  { startAt, limitToTestWindow, durationSec, rotationDeg = 0 }
+  {
+    startAt,
+    limitToTestWindow,
+    durationSec,
+    rotationDeg = 0,
+    cameraFacing = ANALYZE_PLAYBACK_CAMERA_FACING,
+  }
 ) {
   let cachedTimeline = [];
   let cachedSubtitles = [];
@@ -2370,7 +2475,7 @@ function createAnalyzeIncrementalOverlayUpdater(
     const stateUi = computeReplayOverlayFromEvents(cachedTimeline, relTimeSec);
     const metrics = videoWrapContainMetrics(video);
     const markersWrap = root.querySelector('[data-role="replay-foot-markers"]');
-    applyReplayOverlayToDom(root, stateUi, ANALYZE_PLAYBACK_CAMERA_FACING, {
+    applyReplayOverlayToDom(root, stateUi, cameraFacing, {
       frameBuffer: buffer,
       timeSec: relTimeSec,
       followAnkles: !!buffer?.length,
@@ -2570,6 +2675,13 @@ function beginPositioningPhase() {
   state.landmarkBuffer = [];
   lastExamOverlayLandmarks = null;
   $('examResultCard').classList.add('hidden');
+  state.examPostRecordPhase = EXAM_POST_RECORD_PHASE.INSTANT;
+  state.examPostRecordAnalyzing = false;
+  state.lastExamSavedRecordingId = null;
+  $('examFrameAnalyzeStatus')?.classList.add('hidden');
+  $('examFrameAnalyzeNotice')?.classList.add('hidden');
+  $('examFrameAnalyzeProgressWrap')?.classList.add('hidden');
+  $('examOfficialScoreLine')?.classList.add('hidden');
   releaseExamRecording();
   $('examRecordingNotice')?.classList.add('hidden');
   $('examRecordingSection')?.classList.add('hidden');
@@ -2743,19 +2855,13 @@ function speakExamResultAndFinalize(mode) {
       events: result.events,
       rightCount: result.rightSuccessCount,
       elapsedSec: stopSec,
-      includeResultSubtitle: true,
+      includeResultSubtitle: false,
     });
     updateLiveExamSubtitleFromClock();
   }
   updateExamHud(result);
-  const resultText = examResultAnnounceText(state.durationSec, result.rightSuccessCount);
-  speakZhTw(resultText, {
-    session: examSession,
-    onend: () => {
-      if (examSession) examSession.cancelled = true;
-      finalizeExamSession(mode);
-    },
-  });
+  if (examSession) examSession.cancelled = true;
+  void finalizeExamSession(mode, { instantResult: result });
 }
 
 function endCountingPhase(finalizeMode = 'early') {
@@ -2837,19 +2943,22 @@ function onManualStartCountdown() {
   startPreCountdownSequence();
 }
 
-async function finalizeExamSession(mode = 'complete') {
+async function finalizeExamSession(mode = 'complete', { instantResult } = {}) {
   const stopPromise =
     state.examRecordingStopPromise ?? stopExamRecording();
   const blob = await stopPromise;
   state.examRecordingStopPromise = null;
   const stopSec = examCountingWindowEndSec();
-  const filtered = state.landmarkBuffer.filter((f) => f.t <= stopSec);
-  const result = runAnalysisOnBuffer(filtered, {
-    testStartTime: 0,
-    windowEndSec: stopSec,
-  });
+  const result =
+    instantResult ??
+    runAnalysisOnBuffer(
+      state.landmarkBuffer.filter((f) => f.t <= stopSec),
+      { testStartTime: 0, windowEndSec: stopSec }
+    );
   state.examRecordingTimeline = slimTimelineEvents(result.events);
-  state.examRecordingAnkleTrajectory = buildAnkleTrajectoryFromFrames(filtered);
+  state.examRecordingAnkleTrajectory = buildAnkleTrajectoryFromFrames(
+    state.landmarkBuffer.filter((f) => f.t <= stopSec)
+  );
   state.examRecordingSubtitles = buildRecordingSubtitleTimeline({
     durationSec: state.durationSec,
     events: result.events,
@@ -2857,40 +2966,202 @@ async function finalizeExamSession(mode = 'complete') {
     elapsedSec: stopSec,
   });
   state.examRecordingCameraFacing = state.cameraFacing;
+  state.examPostRecordPhase = blob?.size
+    ? EXAM_POST_RECORD_PHASE.ANALYZING
+    : EXAM_POST_RECORD_PHASE.INSTANT;
+  state.lastExamSavedRecordingId = null;
+  const scoreUi = resolveExamPostRecordScores({
+    phase: state.examPostRecordPhase,
+    instantRight: result.rightSuccessCount,
+    instantLeft: result.leftReferenceCount,
+  });
+  applyExamPostRecordScoreUi(scoreUi);
   updateExamHud(result);
-  $('examResultRight').textContent = result.rightSuccessCount;
-  $('examResultLeft').textContent = result.leftReferenceCount;
-  $('resultRight').textContent = result.rightSuccessCount;
-  $('resultLeft').textContent = result.leftReferenceCount;
   updateExamRecordingUi(result);
   if (blob) {
-    const saved = await saveExamRecordingToIdb(
+    const savedId = await saveExamRecordingToIdb(
       blob,
       result,
       state.examRecordingAnkleTrajectory
     );
-    if (!saved && recordingStorage.mode === 'unavailable') {
+    state.lastExamSavedRecordingId = savedId;
+    if (savedId == null && recordingStorage.mode === 'unavailable') {
       syncSavedRecordingsIdbNotice();
     }
     await refreshSavedRecordingsUi();
   }
+  const stopSecForAnalysis = stopSec;
   state.examCountingStopSec = null;
   $('examResultCard').classList.remove('hidden');
-  const camStatus = $('cameraStatus');
-  camStatus.textContent =
-    mode === 'early'
-      ? '測驗已提早結束。可查看下方結果與錄影；若要再測一次請稍候自動重新就定位。'
-      : '測驗已結束。預覽保留供確認站位；可查看下方結果與錄影回放。';
-  camStatus.classList.add('ok');
   examSession = null;
-  setTimeout(() => {
-    if (state.stream && state.modelReady && !state.examRunning) {
-      beginPositioningPhase();
+
+  const camStatus = $('cameraStatus');
+  if (state.examPostRecordPhase === EXAM_POST_RECORD_PHASE.ANALYZING) {
+    camStatus.textContent =
+      '測驗已結束。正在對錄影逐格分析正式成績，請稍候勿離開頁面…';
+    camStatus.classList.add('ok');
+    void runExamRecordingOfficialAnalysis(blob, result, stopSecForAnalysis, mode);
+  } else {
+    scheduleExamRepositioningAfterAnalysis(mode);
+  }
+}
+
+async function runExamRecordingOfficialAnalysis(
+  blob,
+  instantResult,
+  stopSec,
+  mode
+) {
+  state.examPostRecordAnalyzing = true;
+  const statusEl = $('examFrameAnalyzeStatus');
+  const prog = $('examFrameAnalyzeProgress');
+  const replay = $('examReplayVideo');
+  try {
+    if (!blob?.size) throw new Error('無錄影檔');
+    if (!state.modelReady) await loadPoseModel();
+    if (!state.poseLandmarker) throw new Error('姿勢模型未就緒');
+
+    if (statusEl) {
+      statusEl.classList.remove('hidden');
+      statusEl.textContent = '逐格分析中…準備錄影預覽';
     }
-  }, 1500);
-  requestAnimationFrame(() => {
-    $('examResultCard')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  });
+    if (prog) prog.style.width = '0%';
+
+    const video = replay;
+    if (!video?.src) throw new Error('錄影預覽未就緒');
+    video.pause();
+    await prepareAnalyzeVideoPreview(video, statusEl);
+
+    const startAt = 0;
+    const endAt = Math.min(video.duration, stopSec);
+    const rotation = 0;
+    const cameraFacing =
+      state.examRecordingCameraFacing || state.cameraFacing || 'environment';
+
+    const overlayUpdater = createAnalyzeIncrementalOverlayUpdater(video, {
+      startAt,
+      limitToTestWindow: true,
+      durationSec: state.durationSec,
+      rotationDeg: rotation,
+      cameraFacing,
+    });
+    overlayUpdater.reset();
+    const sampleHooks = {
+      afterFrame: ({ buffer, mediaTime, sampleCount }) => {
+        overlayUpdater.tick(buffer, mediaTime, sampleCount);
+      },
+    };
+
+    const onProgress = (n, total, success, methodLabel, extra) => {
+      const pct = Math.min(100, Math.round((n / total) * 100));
+      if (prog) prog.style.width = `${pct}%`;
+      const line = `逐格分析中…${pct}% · ${formatVideoSampleProgressStatus({
+        methodLabel,
+        sampleCount: n,
+        targetFrames: total,
+        successCount: success,
+        pct,
+        etaSec: extra?.etaSec,
+      })}`;
+      if (statusEl) statusEl.textContent = line;
+    };
+
+    const sampled = await sampleVideoForAnalysis(
+      video,
+      state.poseLandmarker,
+      {
+        startAt,
+        endAt,
+        rotation,
+        onProgress,
+        sampleHooks,
+        onFallbackStatus: (msg) => {
+          if (statusEl) statusEl.textContent = msg;
+        },
+      }
+    );
+
+    const official = runAnalysisOnBuffer(sampled.buffer, {
+      testStartTime: 0,
+      windowEndSec: stopSec,
+    });
+    const ankleTrajectory = buildAnkleTrajectoryFromFrames(sampled.buffer, {
+      rotationDeg: rotation,
+      videoW: video.videoWidth,
+      videoH: video.videoHeight,
+    });
+
+    state.examRecordingTimeline = slimTimelineEvents(official.events);
+    state.examRecordingAnkleTrajectory = ankleTrajectory;
+    state.examRecordingSubtitles = buildRecordingSubtitleTimeline({
+      durationSec: state.durationSec,
+      events: official.events,
+      rightCount: official.rightSuccessCount,
+      elapsedSec: stopSec,
+      includeResultSubtitle: true,
+    });
+
+    state.examPostRecordPhase = EXAM_POST_RECORD_PHASE.OFFICIAL;
+    const resolved = resolveExamPostRecordScores({
+      phase: state.examPostRecordPhase,
+      instantRight: instantResult.rightSuccessCount,
+      instantLeft: instantResult.leftReferenceCount,
+      officialRight: official.rightSuccessCount,
+      officialLeft: official.leftReferenceCount,
+    });
+    applyExamPostRecordScoreUi(resolved);
+    state.events = official.events;
+    state.lastResult = official;
+
+    updateExamRecordingUi(official);
+    attachReplayTimelineSync(replay, {
+      timeline: state.examRecordingTimeline,
+      subtitles: state.examRecordingSubtitles,
+      cameraFacing,
+      hasTimeline: true,
+      hasSubtitles: true,
+      ankleTrajectory,
+      hasAnkleTrajectory: recordingHasSavedAnkleTrajectory(ankleTrajectory),
+    });
+    overlayUpdater.applyFinal(official.events);
+
+    if (state.lastExamSavedRecordingId != null) {
+      await updateExamRecordingAnalysisInIdb(
+        state.lastExamSavedRecordingId,
+        official,
+        ankleTrajectory,
+        stopSec
+      );
+      await refreshSavedRecordingsUi();
+    }
+
+    if (statusEl) {
+      statusEl.textContent = `正式成績（逐格分析）右腳 ${official.rightSuccessCount} 下`;
+    }
+    const resultText = examResultAnnounceText(
+      state.durationSec,
+      official.rightSuccessCount
+    );
+    speakZhTw(resultText, {
+      onend: () => scheduleExamRepositioningAfterAnalysis(mode),
+    });
+  } catch (e) {
+    state.examPostRecordPhase = EXAM_POST_RECORD_PHASE.FAILED;
+    const resolved = resolveExamPostRecordScores({
+      phase: state.examPostRecordPhase,
+      instantRight: instantResult.rightSuccessCount,
+      instantLeft: instantResult.leftReferenceCount,
+    });
+    applyExamPostRecordScoreUi(resolved);
+    const msg = (e?.message || String(e)).split('\n')[0];
+    if (statusEl) {
+      statusEl.classList.remove('hidden');
+      statusEl.textContent = `逐格分析失敗（${msg}），已保留即時成績（參考）。`;
+    }
+    scheduleExamRepositioningAfterAnalysis(mode);
+  } finally {
+    state.examPostRecordAnalyzing = false;
+  }
 }
 
 function renderEventTable() {
@@ -2935,8 +3206,10 @@ function refreshAccuracy() {
   $('resultRight').textContent = scores.rightSuccessCount;
   $('resultLeft').textContent = scores.leftReferenceCount;
   if (!$('examResultCard').classList.contains('hidden')) {
-    $('examResultRight').textContent = scores.rightSuccessCount;
-    $('examResultLeft').textContent = scores.leftReferenceCount;
+    if (state.examPostRecordPhase === EXAM_POST_RECORD_PHASE.OFFICIAL) {
+      $('examResultRight').textContent = scores.rightSuccessCount;
+      $('examResultLeft').textContent = scores.leftReferenceCount;
+    }
   }
   const stats = accuracyStats(scores.rightSuccessCount, $('manualRight').value);
   $('accuracyStats').textContent = stats
@@ -3366,6 +3639,48 @@ async function drawDetectFrame(landmarker, video, canvas, ctx, rotation, mediaTi
   return null;
 }
 
+async function sampleVideoForAnalysis(
+  video,
+  landmarker,
+  {
+    startAt,
+    endAt,
+    rotation,
+    onProgress,
+    sampleHooks = null,
+    onFallbackStatus,
+  }
+) {
+  try {
+    return await sampleVideoByPlayback(
+      video,
+      landmarker,
+      startAt,
+      endAt,
+      rotation,
+      onProgress,
+      sampleHooks
+    );
+  } catch (playErr) {
+    if (isTimestampMismatchError(playErr)) throw playErr;
+    const playMsg = (playErr?.message || String(playErr)).split('\n')[0];
+    const fallbackHint =
+      playMsg.includes('備援') || playMsg.includes('逾時') || playMsg.includes('卡住')
+        ? playMsg
+        : '播放取樣不順利，改以 seek 備援取樣（約每秒 30 格）…';
+    onFallbackStatus?.(fallbackHint);
+    return sampleVideoSeekFallback(
+      video,
+      landmarker,
+      startAt,
+      endAt,
+      rotation,
+      onProgress,
+      sampleHooks
+    );
+  }
+}
+
 async function sampleVideoSeekFallback(
   video,
   landmarker,
@@ -3414,11 +3729,17 @@ async function sampleVideoByPlayback(
   let sampleCount = 0;
   let lastMediaTime = -1;
   const span = Math.max(0.1, endAt - startAt);
-  const stallMs = Math.min(90000, span * 4000 + 15000);
+  const targetFrames = videoSampleTargetFrameCount(span);
+  const stallMs = videoSampleStallTimeoutMs(span, VIDEO_SAMPLE_PLAYBACK_RATE);
+  const stallBumpMs = videoSampleStallBumpTimeoutMs(stallMs);
+  const wallStart = performance.now();
+  const rvfcLabel = video.requestVideoFrameCallback
+    ? '慢速播放逐格 (RVFC)'
+    : '慢速播放逐格 (定時)';
 
   video.pause();
   await seekVideo(video, startAt);
-  video.playbackRate = 1;
+  video.playbackRate = VIDEO_SAMPLE_PLAYBACK_RATE;
   try {
     await video.play();
   } catch (e) {
@@ -3442,7 +3763,7 @@ async function sampleVideoByPlayback(
       if (stallTimer) clearTimeout(stallTimer);
       stallTimer = setTimeout(() => {
         finish(null, new Error('播放卡住逾時，將改用備援取樣'));
-      }, Math.min(12000, stallMs));
+      }, stallBumpMs);
     };
 
     const overallTimer = setTimeout(() => {
@@ -3479,14 +3800,20 @@ async function sampleVideoByPlayback(
       );
       if (row) buffer.push({ t: mediaTime - startAt, landmarks: row.landmarks });
       sampleHooks?.afterFrame?.({ buffer, mediaTime, sampleCount });
-      const elapsed = mediaTime - startAt;
-      const estTotal = Math.max(1, endAt - startAt);
-      onProgress(
-        Math.round(elapsed * 30),
-        Math.round(estTotal * 30),
-        buffer.length,
-        video.requestVideoFrameCallback ? '播放逐格 (RVFC)' : '播放逐格 (定時)'
+      const mediaProgress = Math.min(1, (mediaTime - startAt) / span);
+      const pct = Math.min(
+        100,
+        Math.round((sampleCount / targetFrames) * 100)
       );
+      let etaSec = null;
+      if (mediaProgress > 0.03) {
+        const wallSec = (performance.now() - wallStart) / 1000;
+        etaSec = (wallSec / mediaProgress) * (1 - mediaProgress);
+      }
+      onProgress(sampleCount, targetFrames, buffer.length, rvfcLabel, {
+        etaSec,
+        pct,
+      });
       return false;
     };
 
@@ -3589,10 +3916,18 @@ async function analyzeVideoFile({ captureBackup = false } = {}) {
       ? Math.min(video.duration, startAt + state.durationSec)
       : video.duration;
 
-    const onProgress = (n, total, success, methodLabel) => {
-      const pct = Math.min(100, Math.round((n / total) * 100));
+    const onProgress = (n, total, success, methodLabel, extra) => {
+      const pct =
+        extra?.pct ?? Math.min(100, Math.round((n / Math.max(1, total)) * 100));
       prog.style.width = `${pct}%`;
-      status.textContent = `階段：${methodLabel} · 取樣約 ${n}/${total} 格 · 成功格 ${success} · ${pct}%`;
+      status.textContent = formatVideoSampleProgressStatus({
+        methodLabel,
+        sampleCount: n,
+        targetFrames: total,
+        successCount: success,
+        pct,
+        etaSec: extra?.etaSec,
+      });
     };
 
     state.lastAnalyzeMediaStartAt = startAt;
@@ -3609,40 +3944,19 @@ async function analyzeVideoFile({ captureBackup = false } = {}) {
       },
     };
 
-    async function sampleVideoSegment() {
-      try {
-        return await sampleVideoByPlayback(
-          video,
-          state.poseLandmarker,
-          startAt,
-          endAt,
-          rotation,
-          onProgress,
-          sampleHooks
-        );
-      } catch (playErr) {
-        if (isTimestampMismatchError(playErr)) throw playErr;
-        const playMsg = (playErr?.message || String(playErr)).split('\n')[0];
-        const fallbackHint =
-          playMsg.includes('備援') || playMsg.includes('逾時') || playMsg.includes('卡住')
-            ? playMsg
-            : '播放取樣不順利，改以 seek 備援取樣（約每秒 30 格）…';
-        status.textContent = fallbackHint;
-        return sampleVideoSeekFallback(
-          video,
-          state.poseLandmarker,
-          startAt,
-          endAt,
-          rotation,
-          onProgress,
-          sampleHooks
-        );
-      }
-    }
-
     async function runAnalyzeSamplingPass() {
       beginVideoAnalysisTimestampRound();
-      const sampled = await sampleVideoSegment();
+      status.textContent = `準備逐格取樣… ${VIDEO_SAMPLE_SLOW_NOTICE}`;
+      const sampled = await sampleVideoForAnalysis(video, state.poseLandmarker, {
+        startAt,
+        endAt,
+        rotation,
+        onProgress,
+        sampleHooks,
+        onFallbackStatus: (msg) => {
+          status.textContent = msg;
+        },
+      });
       return {
         buffer: sampled.buffer,
         method: sampled.method,

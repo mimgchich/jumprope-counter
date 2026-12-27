@@ -1,8 +1,8 @@
 <!DOCTYPE html>
 <html
     lang="zh-Hant"
-    data-app-version="20261227-10"
-    data-app-version-label="快速段救援版（12/27）"
+    data-app-version="20261227-11"
+    data-app-version-label="逐格自動分析版（12/27）"
     data-app-updated="2026-12-27"
   >
   <head>
@@ -12,7 +12,7 @@
       content="width=device-width, initial-scale=1, viewport-fit=cover"
     />
     <title>跳繩計算</title>
-    <link rel="stylesheet" href="style.css?v=20261227-10" />
+    <link rel="stylesheet" href="style.css?v=20261227-11" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link
       href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;600;700&display=swap"
@@ -187,8 +187,21 @@
         </div>
         <div class="card hidden" id="examResultCard">
           <h2>測驗結果</h2>
-          <p>右腳（計分）：<strong id="examResultRight">0</strong></p>
-          <p>左腳（參考）：<strong id="examResultLeft">0</strong></p>
+          <p id="examInstantScoreLine">
+            即時成績（參考）：右腳 <strong id="examInstantRight">0</strong>　左腳
+            <strong id="examInstantLeft">0</strong>
+          </p>
+          <p id="examOfficialScoreLine" class="hidden">
+            正式成績（逐格分析）：右腳 <strong id="examResultRight">0</strong>　左腳
+            <strong id="examResultLeft">0</strong>
+          </p>
+          <p id="examFrameAnalyzeNotice" class="muted hidden">
+            逐格分析較慢，30 秒影片約需 1 分鐘，請勿離開頁面。
+          </p>
+          <div class="progress-bar hidden" id="examFrameAnalyzeProgressWrap">
+            <i id="examFrameAnalyzeProgress"></i>
+          </div>
+          <p id="examFrameAnalyzeStatus" class="status hidden" role="status"></p>
           <p class="muted exam-recording-note">
             錄影自倒數「開始」後起算（不含就定位與開場 5–1 倒數），便於對照計數起點。即時測驗畫面會完整顯示「定位完成」至「開始」字幕；錄影回放字幕自「開始」（時間 0）起，與語音報數／最後五秒／結果句同步。新錄影會一併保存字幕時間軸。
           </p>
@@ -275,6 +288,7 @@
           <button type="button" class="btn btn-primary" id="btnAnalyzeVideo" disabled>
             開始分析
           </button>
+          <p class="muted" id="videoSampleSlowNotice">逐格分析較慢，30 秒影片約需 1 分鐘，請勿離開頁面。</p>
           <div class="progress-bar"><i id="videoProgress"></i></div>
           <div id="videoAnalyzeStatus" class="status"></div>
           <div class="video-wrap exam-replay-wrap hidden" id="videoPreviewWrap">
@@ -370,6 +384,6 @@
       <button type="button" data-panel="help">使用說明</button>
     </nav>
 
-    <script type="module" src="app.js?v=20261227-10"></script>
+    <script type="module" src="app.js?v=20261227-11"></script>
   </body>
 </html>

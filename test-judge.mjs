@@ -32,6 +32,15 @@ import {
   subtitleAtTime,
   examResultAnnounceText,
   numberToZh,
+  VIDEO_SAMPLE_PLAYBACK_RATE,
+  VIDEO_SAMPLE_TARGET_FPS,
+  videoSampleTargetFrameCount,
+  videoSamplePlaybackWallSeconds,
+  videoSampleStallTimeoutMs,
+  videoSampleStallBumpTimeoutMs,
+  formatVideoSampleProgressStatus,
+  EXAM_POST_RECORD_PHASE,
+  resolveExamPostRecordScores,
 } from './judge.js';
 
 function assert(cond, msg) {
@@ -1364,6 +1373,76 @@ function testFastRhythmRescueNotOnLowWristStepping() {
   console.log('OK 快段：低手腕能量窗不救援');
 }
 
+function testVideoSampleSlowPlaybackParams() {
+  assert(
+    VIDEO_SAMPLE_PLAYBACK_RATE === 0.5,
+    `慢速播放應 0.5，得 ${VIDEO_SAMPLE_PLAYBACK_RATE}`
+  );
+  assert(
+    videoSampleTargetFrameCount(30, VIDEO_SAMPLE_TARGET_FPS) === 900,
+    '30 秒應目標 900 格'
+  );
+  assert(
+    Math.abs(videoSamplePlaybackWallSeconds(30) - 60) < 0.01,
+    '30 秒影片慢速播放牆鐘約 60 秒'
+  );
+  const stall30 = videoSampleStallTimeoutMs(30);
+  assert(stall30 >= 150_000, `30 秒窗總逾時應足夠長，得 ${stall30}`);
+  assert(stall30 > 90_000, '慢速逐格總逾時應大於舊版 90 秒上限');
+  const bump = videoSampleStallBumpTimeoutMs(stall30);
+  assert(bump >= 18_000 && bump <= 45_000, `卡住 bump 應 18–45 秒，得 ${bump}`);
+  const line = formatVideoSampleProgressStatus({
+    methodLabel: '慢速播放逐格 (RVFC)',
+    sampleCount: 450,
+    targetFrames: 900,
+    successCount: 440,
+    pct: 50,
+    etaSec: 32.2,
+  });
+  assert(line.includes('450/900'), '進度應顯示已取樣格數');
+  assert(line.includes('50%'), '進度應含百分比');
+  assert(line.includes('33'), '進度應含預估剩餘秒數');
+  console.log('OK 慢速逐格取樣參數與進度字串');
+}
+
+function testExamPostRecordFlowStates() {
+  const instant = resolveExamPostRecordScores({
+    phase: EXAM_POST_RECORD_PHASE.ANALYZING,
+    instantRight: 39,
+    instantLeft: 38,
+  });
+  assert(instant.analyzing, '分析中應標記 analyzing');
+  assert(!instant.showOfficial, '分析中不顯示正式區塊');
+  assert(instant.displayRight === 39, '分析中顯示即時右腳');
+  assert(!instant.announceOfficial, '分析中不播正式結果');
+
+  const failed = resolveExamPostRecordScores({
+    phase: EXAM_POST_RECORD_PHASE.FAILED,
+    instantRight: 39,
+    instantLeft: 38,
+  });
+  assert(failed.failed, '失敗應標記 failed');
+  assert(failed.persistRight === 39, '失敗仍保存即時成績');
+
+  console.log('OK 攝影後自動分析流程狀態');
+}
+
+function testOfficialScoreOverridesInstant() {
+  const official = resolveExamPostRecordScores({
+    phase: EXAM_POST_RECORD_PHASE.OFFICIAL,
+    instantRight: 39,
+    instantLeft: 38,
+    officialRight: 41,
+    officialLeft: 40,
+  });
+  assert(official.showOfficial, '應顯示正式成績');
+  assert(official.instantRight === 39, '即時參考仍保留 39');
+  assert(official.displayRight === 41, '畫面計分應為正式 41');
+  assert(official.persistRight === 41, '儲存應為正式 41');
+  assert(official.announceOfficial, '應播正式結果句');
+  console.log('OK 正式成績覆蓋即時（參考仍保留）');
+}
+
 function testFirstJumpCounts() {
   const frames = [];
   const dt = 1 / 30;
@@ -1446,6 +1525,9 @@ function run() {
   testRecordingHasSavedSubtitlesBoundary();
   testNumberToZhMatchesVoice();
   testFirstJumpCounts();
+  testVideoSampleSlowPlaybackParams();
+  testExamPostRecordFlowStates();
+  testOfficialScoreOverridesInstant();
   if (process.exitCode === 1) {
     console.error('部分測試失敗');
     process.exit(1);

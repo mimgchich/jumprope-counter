@@ -813,6 +813,119 @@ const END_COUNTDOWN_ZH = { 5: '五', 4: '四', 3: '三', 2: '二', 1: '一' };
 export const SUBTITLE_DEFAULT_HOLD_SEC = 1.2;
 export const SUBTITLE_RESULT_HOLD_SEC = 3;
 
+/** 上傳／錄影逐格分析：慢速播放取樣（不影響判定規則） */
+export const VIDEO_SAMPLE_TARGET_FPS = 30;
+export const VIDEO_SAMPLE_PLAYBACK_RATE = 0.5;
+export const VIDEO_SAMPLE_SLOW_NOTICE =
+  '逐格分析較慢，30 秒影片約需 1 分鐘，請勿離開頁面。';
+
+export function videoSampleTargetFrameCount(
+  spanSec,
+  fps = VIDEO_SAMPLE_TARGET_FPS
+) {
+  return Math.max(1, Math.round(Math.max(0.1, spanSec) * fps));
+}
+
+export function videoSamplePlaybackWallSeconds(
+  spanSec,
+  playbackRate = VIDEO_SAMPLE_PLAYBACK_RATE
+) {
+  return Math.max(0.1, spanSec) / Math.max(0.05, playbackRate);
+}
+
+export function videoSampleStallTimeoutMs(
+  spanSec,
+  playbackRate = VIDEO_SAMPLE_PLAYBACK_RATE
+) {
+  const wallSec = videoSamplePlaybackWallSeconds(spanSec, playbackRate);
+  return Math.min(300_000, Math.round(wallSec * 1000 * 2.5 + 30_000));
+}
+
+export function videoSampleStallBumpTimeoutMs(overallStallMs) {
+  return Math.min(45_000, Math.max(18_000, Math.round(overallStallMs * 0.15)));
+}
+
+export function formatVideoSampleProgressStatus({
+  methodLabel,
+  sampleCount,
+  targetFrames,
+  successCount,
+  pct,
+  etaSec,
+}) {
+  const etaPart =
+    etaSec != null && Number.isFinite(etaSec) && etaSec >= 0
+      ? ` · 預估剩餘約 ${Math.ceil(etaSec)} 秒`
+      : '';
+  return `階段：${methodLabel} · 已取樣 ${sampleCount}/${targetFrames} 格 · 成功 ${successCount} 格 · ${pct}%${etaPart}`;
+}
+
+/** 攝影測驗結束後：即時成績 → 逐格分析 → 正式成績 */
+export const EXAM_POST_RECORD_PHASE = {
+  INSTANT: 'instant',
+  ANALYZING: 'analyzing',
+  OFFICIAL: 'official',
+  FAILED: 'failed',
+};
+
+/**
+ * 決定 UI／儲存／語音應採用哪組成績（不改判定本身）。
+ */
+export function resolveExamPostRecordScores({
+  phase,
+  instantRight = 0,
+  instantLeft = 0,
+  officialRight,
+  officialLeft,
+}) {
+  const showInstant = true;
+  const analyzing = phase === EXAM_POST_RECORD_PHASE.ANALYZING;
+  const failed = phase === EXAM_POST_RECORD_PHASE.FAILED;
+  const showOfficial = phase === EXAM_POST_RECORD_PHASE.OFFICIAL;
+
+  if (
+    showOfficial &&
+    officialRight != null &&
+    Number.isFinite(officialRight)
+  ) {
+    return {
+      phase,
+      showInstant,
+      showOfficial: true,
+      analyzing: false,
+      failed: false,
+      instantRight,
+      instantLeft,
+      displayRight: officialRight,
+      displayLeft:
+        officialLeft != null && Number.isFinite(officialLeft)
+          ? officialLeft
+          : instantLeft,
+      persistRight: officialRight,
+      persistLeft:
+        officialLeft != null && Number.isFinite(officialLeft)
+          ? officialLeft
+          : instantLeft,
+      announceOfficial: true,
+    };
+  }
+
+  return {
+    phase,
+    showInstant,
+    showOfficial: false,
+    analyzing,
+    failed,
+    instantRight,
+    instantLeft,
+    displayRight: instantRight,
+    displayLeft: instantLeft,
+    persistRight: instantRight,
+    persistLeft: instantLeft,
+    announceOfficial: false,
+  };
+}
+
 /**
  * 就定位後開場倒數（不含錄影時間軸；錄影 0 秒＝「開始」）。
  * 時間為自「定位完成」語音起算之秒數。
