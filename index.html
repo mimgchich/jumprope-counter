@@ -1,8 +1,8 @@
 <!DOCTYPE html>
 <html
     lang="zh-Hant"
-    data-app-version="20261228-1"
-    data-app-version-label="一鍵分析版（12/28）"
+    data-app-version="20261228-2"
+    data-app-version-label="同卡分析版（12/28）"
     data-app-updated="2026-12-28"
   >
   <head>
@@ -12,7 +12,7 @@
       content="width=device-width, initial-scale=1, viewport-fit=cover"
     />
     <title>跳繩計算</title>
-    <link rel="stylesheet" href="style.css?v=20261228-1" />
+    <link rel="stylesheet" href="style.css?v=20261228-2" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link
       href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;600;700&display=swap"
@@ -138,7 +138,7 @@
         <div class="card saved-recordings-card" id="savedRecordingsCardQuiz">
           <h2>本機保留錄影</h2>
           <p class="muted saved-recordings-note">
-            錄影保留在本機瀏覽器（IndexedDB），不會上傳。清除瀏覽器「網站資料」也會一併刪除；重要影片請先下載保存。僅保留最近 5 次測驗錄影。新錄影回放會同步次數與語音字幕（自「開始」起）；舊錄影未保存時間軸或字幕軸則僅能播放影片。
+            錄影保留在本機瀏覽器（IndexedDB），不會上傳。每支錄影可在下方同一區塊<strong>一鍵逐格分析</strong>、回放、下載、打包 Muse 判定／修訂（須手動傳至 Muse 對話）或刪除。僅保留最近 5 次；重要影片請先下載。
           </p>
           <p class="status saved-recordings-idb-notice hidden" data-role="idb-notice"></p>
           <div class="saved-recordings-list" data-role="list"></div>
@@ -340,7 +340,7 @@
         <div class="card saved-recordings-card" id="savedRecordingsCardExam">
           <h2>本機保留錄影</h2>
           <p class="muted saved-recordings-note">
-            錄影保留在本機瀏覽器（IndexedDB），不會上傳。清除瀏覽器「網站資料」也會一併刪除；重要影片請先下載保存。僅保留最近 5 次測驗錄影。新錄影回放會同步次數與語音字幕（自「開始」起）；舊錄影未保存時間軸或字幕軸則僅能播放影片。
+            錄影保留在本機瀏覽器（IndexedDB），不會上傳。每支錄影可在下方同一區塊<strong>一鍵逐格分析</strong>、回放、下載、打包 Muse 判定／修訂（須手動傳至 Muse 對話）或刪除。僅保留最近 5 次；重要影片請先下載。
           </p>
           <p class="status saved-recordings-idb-notice hidden" data-role="idb-notice"></p>
           <div class="saved-recordings-list" data-role="list"></div>
@@ -569,6 +569,6 @@
       <button type="button" data-panel="help">使用說明</button>
     </nav>
 
-    <script type="module" src="app.js?v=20261228-1"></script>
+    <script type="module" src="app.js?v=20261228-2"></script>
   </body>
 </html>

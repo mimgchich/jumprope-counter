@@ -59,6 +59,8 @@ import {
   shouldAutoStartVideoAnalysisOnFileSelected,
   canRunOneClickExamFrameAnalysis,
   resolveOneClickExamPrimaryButtonLabel,
+  SAVED_RECORDING_ACTION_LABELS,
+  renderSavedRecordingsListHtml,
 } from './judge.js';
 
 function assert(cond, msg) {
@@ -1517,7 +1519,7 @@ function testTripleJudgmentDisplayStates() {
     '無逐格則即時'
   );
   const payload = buildMuseDiagnosticPayload({
-    appVersion: '20261228-1',
+    appVersion: '20261228-2',
     durationSec: 30,
     instantRight: 39,
     frameRight: null,
@@ -1645,7 +1647,7 @@ function testJudgmentDiscrepancyThresholds() {
 
 function testMuseRevisionPayloadScores() {
   const revision = buildMuseRevisionPayload({
-    appVersion: '20261228-1',
+    appVersion: '20261228-2',
     durationSec: 30,
     instantRight: 39,
     frameRight: 45,
@@ -1697,6 +1699,43 @@ function testOverlayUiRightFootOnly() {
   assertOverlayUiRightFootOnly(uiZero, '開始前');
   assert(uiZero.topLine === '右腳 0', '開始前上方右腳 0');
   console.log('OK 畫面覆蓋層：僅右腳');
+}
+
+function testSavedRecordingsListHtmlActions() {
+  const html = renderSavedRecordingsListHtml([
+    {
+      id: 1,
+      createdAt: Date.UTC(2026, 11, 28, 10, 30),
+      durationSec: 30,
+      rightCount: 39,
+    },
+  ]);
+  const labels = Object.values(SAVED_RECORDING_ACTION_LABELS);
+  for (const label of labels) {
+    assert(html.includes(label), `保留錄影 HTML 應含「${label}」`);
+  }
+  assert(html.includes('btn-saved-analyze'), '應有一鍵逐格分析按鍵 class');
+  assert(html.includes('btn-saved-muse-judgment'), '應有 Muse 判定按鍵 class');
+  assert(html.includes('btn-saved-muse-revision'), '應有 Muse 修訂按鍵 class');
+  const withResult = renderSavedRecordingsListHtml(
+  [
+    {
+      id: 2,
+      createdAt: Date.UTC(2026, 11, 28, 11, 0),
+      durationSec: 30,
+      rightCount: 41,
+    },
+  ],
+    (id) =>
+      id === 2
+        ? { frameRight: 41, analyzing: false, failed: false }
+        : null
+  );
+  assert(
+    withResult.includes('逐格判定：右腳 41 下'),
+    '卡片內應顯示逐格結果狀態'
+  );
+  console.log('OK 保留錄影列表 HTML 按鍵與狀態');
 }
 
 function testExamScoreUiRightFootOnly() {
@@ -1806,6 +1845,7 @@ function run() {
   testJudgmentDiscrepancyThresholds();
   testMuseRevisionPayloadScores();
   testOverlayUiRightFootOnly();
+  testSavedRecordingsListHtmlActions();
   testExamScoreUiRightFootOnly();
   if (process.exitCode === 1) {
     console.error('部分測試失敗');

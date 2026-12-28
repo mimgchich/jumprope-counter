@@ -946,6 +946,89 @@ export function resolveOneClickExamPrimaryButtonLabel({
   return '一鍵分析（逐格判定右腳）';
 }
 
+/** 本機保留錄影卡片內操作按鍵文案（測驗頁與首頁區塊共用） */
+export const SAVED_RECORDING_ACTION_LABELS = {
+  analyze: '一鍵逐格分析',
+  play: '回放',
+  download: '下載',
+  museJudgment: '上傳 Muse 判定',
+  museRevision: '上傳 Muse 修訂',
+  delete: '刪除',
+};
+
+export function formatSavedRecordingLabel(meta) {
+  const d = new Date(meta.createdAt);
+  const pad = (n) => String(n).padStart(2, '0');
+  const when = `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${when} · ${meta.durationSec} 秒 · 右腳 ${meta.rightCount} 次`;
+}
+
+/**
+ * @param {{ analyzing?: boolean, failed?: boolean, frameRight?: number|null, statusLine?: string, progressPct?: number, museHint?: string }} analysisUi
+ */
+export function formatSavedRecordingAnalyzeStatusLine(analysisUi) {
+  if (!analysisUi) return '';
+  if (analysisUi.analyzing) {
+    if (analysisUi.statusLine) return analysisUi.statusLine;
+    const pct = analysisUi.progressPct ?? 0;
+    return `逐格分析中… ${pct}%`;
+  }
+  if (analysisUi.failed) {
+    return analysisUi.statusLine || '逐格判定失敗';
+  }
+  if (analysisUi.frameRight != null && Number.isFinite(analysisUi.frameRight)) {
+    return `逐格判定：右腳 ${analysisUi.frameRight} 下`;
+  }
+  return analysisUi.statusLine || '';
+}
+
+/**
+ * @param {Array<{ id: number, createdAt: number, durationSec: number, rightCount: number }>} list
+ * @param {(id: number) => object|null} [analysisForId]
+ */
+export function renderSavedRecordingsListHtml(list, analysisForId = () => null) {
+  if (!list.length) {
+    return '<p class="muted saved-recordings-empty">尚無保留錄影。完成攝影機測驗後會自動保留最近 5 次。</p>';
+  }
+  const L = SAVED_RECORDING_ACTION_LABELS;
+  return list
+    .map((meta) => {
+      const analysisUi = analysisForId(meta.id);
+      const statusLine = formatSavedRecordingAnalyzeStatusLine(analysisUi);
+      const statusHtml = statusLine
+        ? `<p class="saved-recording-analyze-status" data-role="analyze-status" role="status" aria-live="polite">${statusLine}</p>`
+        : `<p class="saved-recording-analyze-status hidden" data-role="analyze-status" role="status" aria-live="polite"></p>`;
+      const museHint = analysisUi?.museHint
+        ? `<p class="saved-recording-muse-hint muted" data-role="muse-hint">${analysisUi.museHint}</p>`
+        : '';
+      const analyzeDisabled = analysisUi?.analyzing ? ' disabled' : '';
+      let analyzeLabel = L.analyze;
+      if (analysisUi?.analyzing) {
+        analyzeLabel = '逐格分析中…';
+      } else if (
+        analysisUi?.frameRight != null &&
+        Number.isFinite(analysisUi.frameRight)
+      ) {
+        analyzeLabel = '重新逐格分析';
+      }
+      return `
+    <div class="saved-recording-item" data-id="${meta.id}">
+      <div class="saved-recording-meta">${formatSavedRecordingLabel(meta)}</div>
+      ${statusHtml}
+      ${museHint}
+      <div class="saved-recording-actions">
+        <button type="button" class="btn btn-primary btn-saved-analyze" data-id="${meta.id}"${analyzeDisabled}>${analyzeLabel}</button>
+        <button type="button" class="btn btn-secondary btn-saved-play" data-id="${meta.id}">${L.play}</button>
+        <button type="button" class="btn btn-secondary btn-saved-download" data-id="${meta.id}">${L.download}</button>
+        <button type="button" class="btn btn-secondary btn-saved-muse-judgment" data-id="${meta.id}">${L.museJudgment}</button>
+        <button type="button" class="btn btn-secondary btn-saved-muse-revision" data-id="${meta.id}">${L.museRevision}</button>
+        <button type="button" class="btn btn-danger btn-saved-delete" data-id="${meta.id}">${L.delete}</button>
+      </div>
+    </div>`;
+    })
+    .join('');
+}
+
 /**
  * 三種判定並列顯示文案（僅右腳）。
  * @param {'exam'|'video'} context

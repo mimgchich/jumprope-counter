@@ -48,7 +48,10 @@ import {
   shouldAutoStartVideoAnalysisOnFileSelected,
   canRunOneClickExamFrameAnalysis,
   resolveOneClickExamPrimaryButtonLabel,
-} from './judge.js?v=20261228-1';
+  formatSavedRecordingLabel,
+  formatSavedRecordingAnalyzeStatusLine,
+  renderSavedRecordingsListHtml,
+} from './judge.js?v=20261228-2';
 
 const STORAGE_SENS = 'jumprope-sensitivity-v1';
 const STORAGE_RECORDS = 'jumprope-records-v1';
@@ -72,6 +75,12 @@ const recordingStorage = {
   savedList: [],
   previewUrls: new Map(),
 };
+
+/** @type {Map<number, { analyzing: boolean, failed: boolean, frameRight: number|null, instantRight: number|null, events: any[], statusLine: string, progressPct: number, museHint: string }>} */
+const savedRecordingAnalysisById = new Map();
+
+const SAVED_RECORDING_MUSE_STATIC_NOTICE =
+  '此為靜態網頁，無法直接上傳到 Muse 對話；請手動開啟 Muse 並附上已下載的影片與 JSON 檔案。';
 
 const POSE_NOSE = 0;
 
@@ -1753,13 +1762,6 @@ function formatExamRecordingFilename(durationSec, rightCount, mime) {
   return `jumprope-${date}-${time}-${durationSec}s-right${rightCount}.${ext}`;
 }
 
-function formatSavedRecordingLabel(meta) {
-  const d = new Date(meta.createdAt);
-  const pad = (n) => String(n).padStart(2, '0');
-  const when = `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  return `${when} · ${meta.durationSec} 秒 · 右腳 ${meta.rightCount} 次`;
-}
-
 function openRecordingDb() {
   if (!('indexedDB' in globalThis)) return Promise.resolve(null);
   if (!recordingDbPromise) {
@@ -1895,24 +1897,26 @@ async function updateExamRecordingAnalysisInIdb(
   id,
   result,
   ankleTrajectory,
-  elapsedSec
+  elapsedSec,
+  durationSec = state.durationSec
 ) {
   if (recordingStorage.mode !== 'idb' || id == null) return false;
   const row = await getRecordingRowFromIdb(id);
   if (!row) return false;
+  const windowDuration = durationSec ?? row.durationSec ?? state.durationSec;
   row.rightCount = result.rightSuccessCount;
   row.leftCount = result.leftReferenceCount;
   row.timeline = slimTimelineEvents(result.events);
   row.ankleTrajectory = Array.isArray(ankleTrajectory) ? ankleTrajectory : [];
   row.subtitles = buildRecordingSubtitleTimeline({
-    durationSec: state.durationSec,
+    durationSec: windowDuration,
     events: result.events,
     rightCount: result.rightSuccessCount,
-    elapsedSec: elapsedSec ?? state.examCountingStopSec ?? state.durationSec,
+    elapsedSec: elapsedSec ?? row.durationSec ?? state.examCountingStopSec ?? state.durationSec,
     includeResultSubtitle: true,
   });
   row.filename = formatExamRecordingFilename(
-    state.durationSec,
+    windowDuration,
     result.rightSuccessCount,
     row.mime || state.examRecordingMime
   );
@@ -2494,23 +2498,377 @@ function syncSavedRecordingsIdbNotice() {
   });
 }
 
-function renderSavedRecordingsListHtml(list) {
-  if (!list.length) {
-    return '<p class="muted saved-recordings-empty">尚無保留錄影。完成攝影機測驗後會自動保留最近 5 次。</p>';
+function getSavedRecordingAnalysisUi(id) {
+  return savedRecordingAnalysisById.get(id) || null;
+}
+
+function setSavedRecordingAnalysisUi(id, patch) {
+  const prev = savedRecordingAnalysisById.get(id) || {
+    analyzing: false,
+    failed: false,
+    frameRight: null,
+    instantRight: null,
+    events: [],
+    statusLine: '',
+    progressPct: 0,
+    museHint: '',
+  };
+  const next = { ...prev, ...patch };
+  savedRecordingAnalysisById.set(id, next);
+  patchSavedRecordingItemDom(id);
+  return next;
+}
+
+function patchSavedRecordingItemDom(id) {
+  const ui = savedRecordingAnalysisById.get(id);
+  document.querySelectorAll(`.saved-recording-item[data-id="${id}"]`).forEach((item) => {
+    const statusEl = item.querySelector('[data-role="analyze-status"]');
+    const analyzeBtn = item.querySelector('.btn-saved-analyze');
+    const line = ui
+      ? formatSavedRecordingAnalyzeStatusLine(ui)
+      : '';
+    if (statusEl) {
+      if (line) {
+        statusEl.textContent = line;
+        statusEl.classList.remove('hidden');
+      } else {
+        statusEl.textContent = '';
+        statusEl.classList.add('hidden');
+      }
+    }
+    if (analyzeBtn) {
+      if (ui?.analyzing) {
+        analyzeBtn.disabled = true;
+        analyzeBtn.textContent = '逐格分析中…';
+      } else {
+        analyzeBtn.disabled = false;
+        analyzeBtn.textContent =
+          ui?.frameRight != null && Number.isFinite(ui.frameRight)
+            ? '重新逐格分析'
+            : '一鍵逐格分析';
+      }
+    }
+    let museHintEl = item.querySelector('[data-role="muse-hint"]');
+    if (ui?.museHint) {
+      if (!museHintEl) {
+        museHintEl = document.createElement('p');
+        museHintEl.className = 'saved-recording-muse-hint muted';
+        museHintEl.dataset.role = 'muse-hint';
+        const actions = item.querySelector('.saved-recording-actions');
+        actions?.parentElement?.insertBefore(museHintEl, actions);
+      }
+      museHintEl.textContent = ui.museHint;
+    } else if (museHintEl) {
+      museHintEl.remove();
+    }
+  });
+}
+
+async function ensureSavedRecordingVideoSrc(id, cardEl, blob) {
+  const wrap = cardEl?.querySelector('[data-role="preview-wrap"]');
+  const video = cardEl?.querySelector('[data-role="preview"]');
+  if (!wrap || !video || !blob?.size) return null;
+  const curId = video.dataset.savedRecordingId;
+  if (curId !== String(id) || !video.src) {
+    revokeSavedPreviewForId(id);
+    const url = URL.createObjectURL(blob);
+    recordingStorage.previewUrls.set(id, url);
+    detachReplayTimelineSync(video);
+    video.dataset.savedRecordingId = String(id);
+    video.src = url;
+    video.load();
   }
-  return list
-    .map(
-      (meta) => `
-    <div class="saved-recording-item" data-id="${meta.id}">
-      <div class="saved-recording-meta">${formatSavedRecordingLabel(meta)}</div>
-      <div class="saved-recording-actions">
-        <button type="button" class="btn btn-secondary btn-saved-play" data-id="${meta.id}">回放</button>
-        <button type="button" class="btn btn-secondary btn-saved-download" data-id="${meta.id}">下載</button>
-        <button type="button" class="btn btn-danger btn-saved-delete" data-id="${meta.id}">刪除</button>
-      </div>
-    </div>`
-    )
-    .join('');
+  wrap.classList.remove('hidden');
+  return video;
+}
+
+async function resolveSavedRecordingMuseContext(id) {
+  const meta = recordingStorage.savedList.find((m) => m.id === id);
+  const row = await getRecordingRowFromIdb(id);
+  if (!meta || !row?.blob?.size) return null;
+  const analysis = savedRecordingAnalysisById.get(id);
+  const instantRight =
+    analysis?.instantRight != null ? analysis.instantRight : meta.rightCount;
+  const frameRight = analysis?.frameRight ?? null;
+  const events =
+    analysis?.events?.length ? analysis.events : row.timeline || [];
+  return {
+    meta,
+    row,
+    videoBlob: row.blob,
+    videoName: row.filename || meta.filename || `jumprope-recording-${id}.webm`,
+    durationSec: meta.durationSec ?? row.durationSec ?? state.durationSec,
+    instantRight,
+    frameRight,
+    events,
+    cameraFacing: row.cameraFacing || meta.cameraFacing || 'environment',
+  };
+}
+
+async function runSavedRecordingMuseJudgment(id) {
+  const ctx = await resolveSavedRecordingMuseContext(id);
+  if (!ctx) {
+    alert('找不到保留錄影資料。');
+    return;
+  }
+  const appMeta = readAppVersionFromRoot();
+  const payload = buildMuseDiagnosticPayload({
+    appVersion: appMeta.version,
+    appVersionLabel: appMeta.label,
+    durationSec: ctx.durationSec,
+    sensitivity: state.sensitivity,
+    instantRight: ctx.instantRight,
+    frameRight: ctx.frameRight,
+    events: ctx.events,
+    source: 'exam',
+  });
+  const jsonName = `jumprope-muse-diagnostic-${Date.now()}.json`;
+  downloadBlob(
+    new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }),
+    jsonName
+  );
+  await shareOrDownloadVideoBlob(ctx.videoBlob, ctx.videoName);
+  setSavedRecordingAnalysisUi(id, {
+    museHint: `${SAVED_RECORDING_MUSE_STATIC_NOTICE} 已下載診斷 JSON 與影片，請一併傳至 Muse 請求判定右腳次數。`,
+  });
+}
+
+async function runSavedRecordingMuseRevision(id) {
+  const ctx = await resolveSavedRecordingMuseContext(id);
+  if (!ctx) {
+    alert('找不到保留錄影資料。');
+    return;
+  }
+  if (ctx.frameRight == null) {
+    alert('請先在本卡片按「一鍵逐格分析」，再準備 Muse 修訂檔案。');
+    return;
+  }
+  const appMeta = readAppVersionFromRoot();
+  const payload = buildMuseRevisionPayload({
+    appVersion: appMeta.version,
+    appVersionLabel: appMeta.label,
+    durationSec: ctx.durationSec,
+    sensitivity: state.sensitivity,
+    instantRight: ctx.instantRight,
+    frameRight: ctx.frameRight,
+    museRight: null,
+    museState: MUSE_JUDGMENT_STATE.PENDING,
+    manualRight: null,
+    events: ctx.events,
+    source: 'exam',
+    context: 'exam',
+  });
+  const stamp = Date.now();
+  const jsonName = `jumprope-muse-revision-${stamp}.json`;
+  const txtName = `jumprope-muse-revision-${stamp}.txt`;
+  downloadBlob(
+    new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }),
+    jsonName
+  );
+  const txtBody = [
+    payload.request.intent,
+    '',
+    payload.request.scoresSummary,
+    '',
+    payload.request.instruction,
+    '',
+    `診斷 JSON 檔名：${jsonName}`,
+  ].join('\n');
+  downloadBlob(new Blob([txtBody], { type: 'text/plain;charset=utf-8' }), txtName);
+  await shareOrDownloadVideoBlob(
+    ctx.videoBlob,
+    ctx.videoName,
+    '請 Muse 修訂判定規則，並一併附上修訂 JSON 與說明文字'
+  );
+  setSavedRecordingAnalysisUi(id, {
+    museHint: `${SAVED_RECORDING_MUSE_STATIC_NOTICE} 已下載修訂 JSON、說明文字與影片，請傳至 Muse 請求修訂規則（僅右腳）。`,
+  });
+}
+
+async function runOfficialFrameAnalysisOnVideoElement(video, {
+  windowSec,
+  durationSec,
+  cameraFacing,
+  onStatusLine,
+  onProgressPct,
+  overlayUpdater,
+}) {
+  if (!video) throw new Error('影片預覽未就緒');
+  video.pause();
+  const statusSink = onStatusLine
+    ? {
+        set textContent(msg) {
+          onStatusLine(msg);
+        },
+      }
+    : null;
+  await prepareAnalyzeVideoPreview(video, statusSink);
+  if (onStatusLine) onStatusLine('逐格分析中…準備取樣');
+
+  const startAt = 0;
+  const endAt = Math.min(video.duration || windowSec, windowSec);
+  const rotation = 0;
+
+  overlayUpdater?.reset();
+  const sampleHooks = overlayUpdater
+    ? {
+        afterFrame: ({ buffer, mediaTime, sampleCount }) => {
+          overlayUpdater.tick(buffer, mediaTime, sampleCount);
+        },
+      }
+    : undefined;
+
+  const onProgress = (n, total, success, methodLabel, extra) => {
+    const pct = Math.min(100, Math.round((n / Math.max(1, total)) * 100));
+    onProgressPct?.(pct, { n, total, success, methodLabel, extra });
+    const line = `逐格分析中…${pct}% · ${formatVideoSampleProgressStatus({
+      methodLabel,
+      sampleCount: n,
+      targetFrames: total,
+      successCount: success,
+      pct,
+      etaSec: extra?.etaSec,
+    })}`;
+    onStatusLine?.(line);
+  };
+
+  const sampled = await sampleVideoForAnalysis(video, state.poseLandmarker, {
+    startAt,
+    endAt,
+    rotation,
+    onProgress,
+    sampleHooks,
+    onFallbackStatus: (msg) => onStatusLine?.(msg),
+  });
+
+  const official = runAnalysisOnBuffer(sampled.buffer, {
+    testStartTime: 0,
+    windowEndSec: windowSec,
+  });
+  const ankleTrajectory = buildAnkleTrajectoryFromFrames(sampled.buffer, {
+    rotationDeg: rotation,
+    videoW: video.videoWidth,
+    videoH: video.videoHeight,
+  });
+  overlayUpdater?.applyFinal(official.events);
+
+  return {
+    official,
+    ankleTrajectory,
+    cameraFacing,
+    windowSec,
+    durationSec,
+  };
+}
+
+async function runSavedRecordingFrameAnalysis(id, cardEl) {
+  const meta = recordingStorage.savedList.find((m) => m.id === id);
+  if (!meta) return;
+  const existing = savedRecordingAnalysisById.get(id);
+  if (existing?.analyzing) return;
+
+  const row = await getRecordingRowFromIdb(id);
+  const blob = row?.blob;
+  if (!blob?.size) {
+    alert('找不到錄影檔案。');
+    return;
+  }
+
+  const instantRight = existing?.instantRight ?? meta.rightCount;
+  setSavedRecordingAnalysisUi(id, {
+    analyzing: true,
+    failed: false,
+    instantRight,
+    frameRight: existing?.frameRight ?? null,
+    events: existing?.events || [],
+    statusLine: '逐格分析中…準備模型',
+    progressPct: 0,
+    museHint: '',
+  });
+
+  try {
+    if (!state.modelReady) await loadPoseModel();
+    if (!state.poseLandmarker) throw new Error('姿勢模型未就緒');
+
+    const video = await ensureSavedRecordingVideoSrc(id, cardEl, blob);
+    if (!video) throw new Error('無法載入預覽');
+
+    const windowSec = meta.durationSec ?? row.durationSec ?? state.durationSec;
+    const cameraFacing =
+      row.cameraFacing || meta.cameraFacing || state.cameraFacing || 'environment';
+
+    const overlayUpdater = createAnalyzeIncrementalOverlayUpdater(video, {
+      startAt: 0,
+      limitToTestWindow: true,
+      durationSec: windowSec,
+      rotationDeg: 0,
+      cameraFacing,
+    });
+
+    const { official, ankleTrajectory } = await runOfficialFrameAnalysisOnVideoElement(
+      video,
+      {
+        windowSec,
+        durationSec: windowSec,
+        cameraFacing,
+        overlayUpdater,
+        onStatusLine: (line) => {
+          setSavedRecordingAnalysisUi(id, { statusLine: line });
+        },
+        onProgressPct: (pct) => {
+          setSavedRecordingAnalysisUi(id, { progressPct: pct });
+        },
+      }
+    );
+
+    await updateExamRecordingAnalysisInIdb(
+      id,
+      official,
+      ankleTrajectory,
+      windowSec,
+      windowSec
+    );
+
+    setSavedRecordingAnalysisUi(id, {
+      analyzing: false,
+      failed: false,
+      frameRight: official.rightSuccessCount,
+      events: official.events,
+      statusLine: `逐格判定：右腳 ${official.rightSuccessCount} 下`,
+      progressPct: 100,
+    });
+
+    const freshMeta = recordingStorage.savedList.find((m) => m.id === id);
+    if (freshMeta) {
+      freshMeta.rightCount = official.rightSuccessCount;
+    }
+
+    attachReplayTimelineSync(video, {
+      timeline: slimTimelineEvents(official.events),
+      subtitles: buildRecordingSubtitleTimeline({
+        durationSec: windowSec,
+        events: official.events,
+        rightCount: official.rightSuccessCount,
+        elapsedSec: windowSec,
+        includeResultSubtitle: true,
+      }),
+      cameraFacing,
+      hasTimeline: true,
+      hasSubtitles: true,
+      ankleTrajectory,
+      hasAnkleTrajectory: recordingHasSavedAnkleTrajectory(ankleTrajectory),
+    });
+
+    await refreshSavedRecordingsUi();
+    patchSavedRecordingItemDom(id);
+  } catch (e) {
+    const msg = (e?.message || String(e)).split('\n')[0];
+    setSavedRecordingAnalysisUi(id, {
+      analyzing: false,
+      failed: true,
+      statusLine: `逐格判定失敗（${msg}）`,
+    });
+  }
 }
 
 async function refreshSavedRecordingsUi() {
@@ -2519,7 +2877,9 @@ async function refreshSavedRecordingsUi() {
   } else {
     recordingStorage.savedList = [];
   }
-  const html = renderSavedRecordingsListHtml(recordingStorage.savedList);
+  const html = renderSavedRecordingsListHtml(recordingStorage.savedList, (rid) =>
+    getSavedRecordingAnalysisUi(rid)
+  );
   document.querySelectorAll('.saved-recordings-card [data-role="list"]').forEach((el) => {
     el.innerHTML = html;
   });
@@ -2579,6 +2939,7 @@ async function deleteSavedRecordingWithConfirm(id) {
     return;
   }
   revokeSavedPreviewForId(id);
+  savedRecordingAnalysisById.delete(id);
   if (recordingStorage.mode === 'idb') {
     await deleteRecordingFromIdb(id);
   }
@@ -2594,6 +2955,7 @@ async function clearSavedRecordingsWithConfirm() {
     return;
   }
   revokeSavedPreviewUrls();
+  savedRecordingAnalysisById.clear();
   if (recordingStorage.mode === 'idb') {
     await clearAllSavedRecordingsInIdb();
   }
@@ -2606,13 +2968,22 @@ function bindSavedRecordingsUi() {
     const clearBtn = card.querySelector('[data-role="clear"]');
     if (list) {
       list.addEventListener('click', async (e) => {
+        const analyzeBtn = e.target.closest('.btn-saved-analyze');
         const playBtn = e.target.closest('.btn-saved-play');
         const dlBtn = e.target.closest('.btn-saved-download');
+        const museBtn = e.target.closest('.btn-saved-muse-judgment');
+        const museRevBtn = e.target.closest('.btn-saved-muse-revision');
         const delBtn = e.target.closest('.btn-saved-delete');
-        if (playBtn?.dataset.id) {
+        if (analyzeBtn?.dataset.id && !analyzeBtn.disabled) {
+          await runSavedRecordingFrameAnalysis(Number(analyzeBtn.dataset.id), card);
+        } else if (playBtn?.dataset.id) {
           await playSavedRecording(Number(playBtn.dataset.id), card);
         } else if (dlBtn?.dataset.id) {
           await downloadSavedRecording(Number(dlBtn.dataset.id));
+        } else if (museBtn?.dataset.id) {
+          await runSavedRecordingMuseJudgment(Number(museBtn.dataset.id));
+        } else if (museRevBtn?.dataset.id) {
+          await runSavedRecordingMuseRevision(Number(museRevBtn.dataset.id));
         } else if (delBtn?.dataset.id) {
           await deleteSavedRecordingWithConfirm(Number(delBtn.dataset.id));
         }
@@ -3474,67 +3845,36 @@ async function runExamRecordingOfficialAnalysis(
 
     const video = replay;
     if (!video?.src) throw new Error('錄影預覽未就緒');
-    video.pause();
-    await prepareAnalyzeVideoPreview(video, statusEl);
 
-    const startAt = 0;
-    const endAt = Math.min(video.duration, windowSec);
-    const rotation = 0;
     const cameraFacing =
       state.examRecordingCameraFacing || state.cameraFacing || 'environment';
 
     const overlayUpdater = createAnalyzeIncrementalOverlayUpdater(video, {
-      startAt,
+      startAt: 0,
       limitToTestWindow: true,
       durationSec: state.durationSec,
-      rotationDeg: rotation,
+      rotationDeg: 0,
       cameraFacing,
     });
-    overlayUpdater.reset();
-    const sampleHooks = {
-      afterFrame: ({ buffer, mediaTime, sampleCount }) => {
-        overlayUpdater.tick(buffer, mediaTime, sampleCount);
-      },
-    };
 
-    const onProgress = (n, total, success, methodLabel, extra) => {
-      const pct = Math.min(100, Math.round((n / total) * 100));
-      if (prog) prog.style.width = `${pct}%`;
-      const line = `逐格分析中…${pct}% · ${formatVideoSampleProgressStatus({
-        methodLabel,
-        sampleCount: n,
-        targetFrames: total,
-        successCount: success,
-        pct,
-        etaSec: extra?.etaSec,
-      })}`;
-      if (statusEl) statusEl.textContent = line;
-    };
-
-    const sampled = await sampleVideoForAnalysis(
+    const { official, ankleTrajectory } = await runOfficialFrameAnalysisOnVideoElement(
       video,
-      state.poseLandmarker,
       {
-        startAt,
-        endAt,
-        rotation,
-        onProgress,
-        sampleHooks,
-        onFallbackStatus: (msg) => {
-          if (statusEl) statusEl.textContent = msg;
+        windowSec,
+        durationSec: state.durationSec,
+        cameraFacing,
+        overlayUpdater,
+        onStatusLine: (line) => {
+          if (statusEl) {
+            statusEl.classList.remove('hidden');
+            statusEl.textContent = line;
+          }
+        },
+        onProgressPct: (pct) => {
+          if (prog) prog.style.width = `${pct}%`;
         },
       }
     );
-
-    const official = runAnalysisOnBuffer(sampled.buffer, {
-      testStartTime: 0,
-      windowEndSec: windowSec,
-    });
-    const ankleTrajectory = buildAnkleTrajectoryFromFrames(sampled.buffer, {
-      rotationDeg: rotation,
-      videoW: video.videoWidth,
-      videoH: video.videoHeight,
-    });
 
     state.examRecordingTimeline = slimTimelineEvents(official.events);
     state.examRecordingAnkleTrajectory = ankleTrajectory;
@@ -3562,7 +3902,6 @@ async function runExamRecordingOfficialAnalysis(
       ankleTrajectory,
       hasAnkleTrajectory: recordingHasSavedAnkleTrajectory(ankleTrajectory),
     });
-    overlayUpdater.applyFinal(official.events);
 
     if (state.lastExamSavedRecordingId != null) {
       await updateExamRecordingAnalysisInIdb(
@@ -3571,7 +3910,17 @@ async function runExamRecordingOfficialAnalysis(
         ankleTrajectory,
         windowSec
       );
+      setSavedRecordingAnalysisUi(state.lastExamSavedRecordingId, {
+        analyzing: false,
+        failed: false,
+        frameRight: official.rightSuccessCount,
+        instantRight: state.instantJudgmentRight,
+        events: official.events,
+        statusLine: `逐格判定：右腳 ${official.rightSuccessCount} 下`,
+        progressPct: 100,
+      });
       await refreshSavedRecordingsUi();
+      patchSavedRecordingItemDom(state.lastExamSavedRecordingId);
     }
 
     if (statusEl) {
