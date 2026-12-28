@@ -1,3 +1,7 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
 import {
   analyzeJumpSequence,
   synthFrame,
@@ -1701,6 +1705,31 @@ function testOverlayUiRightFootOnly() {
   console.log('OK 畫面覆蓋層：僅右腳');
 }
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+function testSportEditionUiFiles() {
+  const root = __dirname;
+  const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
+  const banned = ['上傳 Muse', 'Muse 修訂', 'Muse 回報'];
+  for (const phrase of banned) {
+    assert(!html.includes(phrase), `index.html 不應含「${phrase}」`);
+  }
+  assert(html.includes('開啟攝影機'), '首頁應有開啟攝影機按鍵');
+  assert(html.includes('運動版（12/28）'), '版本標記應為運動版');
+  assert(html.includes('data-app-version="20261228-3"'), 'data-app-version 應為 20261228-3');
+  assert(html.includes('data-camera-lifecycle="manual-only"'), '應標記鏡頭手動開啟');
+  assert(
+    appSrc.includes('CAMERA_LIFECYCLE_MANUAL_ONLY'),
+    'app.js 應宣告鏡頭生命週期常數'
+  );
+  assert(
+    appSrc.includes('getUserMedia'),
+    'getUserMedia 仍須存在於開啟攝影機流程'
+  );
+  console.log('OK 運動版 UI 與鏡頭標記');
+}
+
 function testSavedRecordingsListHtmlActions() {
   const html = renderSavedRecordingsListHtml([
     {
@@ -1715,8 +1744,8 @@ function testSavedRecordingsListHtmlActions() {
     assert(html.includes(label), `保留錄影 HTML 應含「${label}」`);
   }
   assert(html.includes('btn-saved-analyze'), '應有一鍵逐格分析按鍵 class');
-  assert(html.includes('btn-saved-muse-judgment'), '應有 Muse 判定按鍵 class');
-  assert(html.includes('btn-saved-muse-revision'), '應有 Muse 修訂按鍵 class');
+  assert(!html.includes('btn-saved-muse-judgment'), '運動版不應有 Muse 判定按鍵');
+  assert(!html.includes('btn-saved-muse-revision'), '運動版不應有 Muse 修訂按鍵');
   const withResult = renderSavedRecordingsListHtml(
   [
     {
@@ -1846,6 +1875,7 @@ function run() {
   testMuseRevisionPayloadScores();
   testOverlayUiRightFootOnly();
   testSavedRecordingsListHtmlActions();
+  testSportEditionUiFiles();
   testExamScoreUiRightFootOnly();
   if (process.exitCode === 1) {
     console.error('部分測試失敗');

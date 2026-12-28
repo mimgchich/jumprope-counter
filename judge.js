@@ -951,8 +951,6 @@ export const SAVED_RECORDING_ACTION_LABELS = {
   analyze: '一鍵逐格分析',
   play: '回放',
   download: '下載',
-  museJudgment: '上傳 Muse 判定',
-  museRevision: '上傳 Muse 修訂',
   delete: '刪除',
 };
 
@@ -998,9 +996,6 @@ export function renderSavedRecordingsListHtml(list, analysisForId = () => null) 
       const statusHtml = statusLine
         ? `<p class="saved-recording-analyze-status" data-role="analyze-status" role="status" aria-live="polite">${statusLine}</p>`
         : `<p class="saved-recording-analyze-status hidden" data-role="analyze-status" role="status" aria-live="polite"></p>`;
-      const museHint = analysisUi?.museHint
-        ? `<p class="saved-recording-muse-hint muted" data-role="muse-hint">${analysisUi.museHint}</p>`
-        : '';
       const analyzeDisabled = analysisUi?.analyzing ? ' disabled' : '';
       let analyzeLabel = L.analyze;
       if (analysisUi?.analyzing) {
@@ -1015,13 +1010,10 @@ export function renderSavedRecordingsListHtml(list, analysisForId = () => null) 
     <div class="saved-recording-item" data-id="${meta.id}">
       <div class="saved-recording-meta">${formatSavedRecordingLabel(meta)}</div>
       ${statusHtml}
-      ${museHint}
       <div class="saved-recording-actions">
         <button type="button" class="btn btn-primary btn-saved-analyze" data-id="${meta.id}"${analyzeDisabled}>${analyzeLabel}</button>
         <button type="button" class="btn btn-secondary btn-saved-play" data-id="${meta.id}">${L.play}</button>
         <button type="button" class="btn btn-secondary btn-saved-download" data-id="${meta.id}">${L.download}</button>
-        <button type="button" class="btn btn-secondary btn-saved-muse-judgment" data-id="${meta.id}">${L.museJudgment}</button>
-        <button type="button" class="btn btn-secondary btn-saved-muse-revision" data-id="${meta.id}">${L.museRevision}</button>
         <button type="button" class="btn btn-danger btn-saved-delete" data-id="${meta.id}">${L.delete}</button>
       </div>
     </div>`;

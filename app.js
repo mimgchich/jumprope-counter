@@ -51,7 +51,10 @@ import {
   formatSavedRecordingLabel,
   formatSavedRecordingAnalyzeStatusLine,
   renderSavedRecordingsListHtml,
-} from './judge.js?v=20261228-2';
+} from './judge.js?v=20261228-3';
+
+/** 運動版：僅在使用者按「開啟攝影機」時呼叫 getUserMedia（進頁面／選時間不自動開鏡頭）。 */
+export const CAMERA_LIFECYCLE_MANUAL_ONLY = true;
 
 const STORAGE_SENS = 'jumprope-sensitivity-v1';
 const STORAGE_RECORDS = 'jumprope-records-v1';
@@ -345,6 +348,7 @@ function initAppVersionUi() {
 }
 
 function showPanel(name) {
+  const prevExam = $('panel-exam')?.classList.contains('active');
   document.querySelectorAll('.panel').forEach((p) => p.classList.remove('active'));
   const panel = $(`panel-${name}`);
   if (panel) panel.classList.add('active');
@@ -353,6 +357,62 @@ function showPanel(name) {
   });
   syncVersionBarVisibility(name);
   if (name === 'records') renderRecords();
+  if (prevExam && name !== 'exam' && state.stream) {
+    void stopExamCameraSession({ reason: '離開測驗頁面，鏡頭已關閉。' });
+  }
+}
+
+function syncExamCameraIdleUi() {
+  const idle = $('examCameraIdle');
+  const wrap = $('examPreviewWrap');
+  const hasStream = !!state.stream;
+  idle?.classList.toggle('hidden', hasStream || state.examRunning);
+  wrap?.classList.toggle('hidden', !hasStream && !state.examRunning);
+  const openOnExam = $('btnExamOpenCamera');
+  if (openOnExam) openOnExam.disabled = state.examRunning;
+}
+
+async function stopExamCameraSession({ reason } = {}) {
+  stopExamPreviewLoop();
+  if (state.mediaRecorder?.state === 'recording') {
+    await stopExamRecording();
+  }
+  if (state.stream) {
+    state.stream.getTracks().forEach((t) => {
+      try {
+        t.stop();
+      } catch {
+        /* ignore */
+      }
+    });
+    state.stream = null;
+  }
+  const video = $('examVideo');
+  if (video) {
+    video.srcObject = null;
+    try {
+      video.load();
+    } catch {
+      /* ignore */
+    }
+  }
+  state.examRunning = false;
+  examCounting = false;
+  examPhase = EXAM_PHASE.IDLE;
+  clearExamSessionTimers();
+  examSession = null;
+  if (examTimer) {
+    clearInterval(examTimer);
+    examTimer = null;
+  }
+  syncExamActionButtons();
+  syncExamCameraIdleUi();
+  const camStatus = $('cameraStatus');
+  if (camStatus && reason) {
+    camStatus.textContent = reason;
+    camStatus.classList.remove('error');
+    camStatus.classList.add('ok');
+  }
 }
 
 function migrateStoredSensitivity(sens) {
@@ -1962,7 +2022,6 @@ function applyExamTripleJudgmentUi() {
   const instantEl = $('examInstantJudgment');
   if (instantEl) instantEl.textContent = lines.instantHeadline;
   $('examFrameJudgment') && ($('examFrameJudgment').textContent = lines.frameText);
-  $('examMuseJudgment') && ($('examMuseJudgment').textContent = lines.museText);
 
   const persistRight = resolveTripleJudgmentPersistRight({
     instantRight: state.instantJudgmentRight,
@@ -2028,7 +2087,6 @@ function applyExamTripleJudgmentUi() {
     analyzeProgWrap?.classList.add('hidden');
     analyzeStatus?.classList.add('hidden');
   }
-  applyExamJudgmentDiscrepancyRevisionUi();
 }
 
 function parseOptionalManualRightInput(inputId) {
@@ -2131,16 +2189,13 @@ function applyVideoTripleJudgmentUi() {
     museRight: state.videoMuseRight,
     context: 'video',
   });
-  $('videoInstantJudgment') && ($('videoInstantJudgment').textContent = lines.instantText);
   $('videoFrameJudgment') && ($('videoFrameJudgment').textContent = lines.frameText);
-  $('videoMuseJudgment') && ($('videoMuseJudgment').textContent = lines.museText);
   const hiddenResult = $('resultRight');
   if (hiddenResult && state.videoFrameJudgmentRight != null) {
     hiddenResult.textContent = String(state.videoFrameJudgmentRight);
   }
   const oneClickBtn = $('btnVideoOneClickAnalyze');
   const frameBtn = $('btnVideoFrameJudgment');
-  const museBtn = $('btnVideoMuseJudgment');
   const analyzeBtn = $('btnAnalyzeVideo');
   const hasVideo = !!state.videoFile;
   const busy = state.videoAnalyzeInFlight;
@@ -2154,16 +2209,6 @@ function applyVideoTripleJudgmentUi() {
   }
   if (analyzeBtn) analyzeBtn.disabled = !hasVideo || busy;
   if (frameBtn) frameBtn.disabled = !hasVideo || busy;
-  if (museBtn) museBtn.disabled = !hasVideo || state.videoFrameJudgmentRight == null;
-  const museHint = $('videoMuseJudgmentHint');
-  if (museHint && state.videoFrameJudgmentRight == null && hasVideo) {
-    museHint.textContent =
-      '請先完成一鍵分析／逐格判定後，再下載診斷檔傳至 Muse。約 5–10 分鐘回覆。';
-  } else if (museHint) {
-    museHint.textContent =
-      '按下後下載影片與診斷檔，傳到 Muse 對話即可判定，約 5–10 分鐘回覆。';
-  }
-  applyVideoJudgmentDiscrepancyRevisionUi();
 }
 
 function applyVideoJudgmentDiscrepancyRevisionUi() {
@@ -2379,25 +2424,12 @@ async function runMuseRevisionPrepare(context) {
   }
 }
 
-function scheduleExamRepositioningAfterAnalysis(mode = 'complete') {
-  const camStatus = $('cameraStatus');
-  if (camStatus) {
-    camStatus.textContent =
-      mode === 'early'
-        ? '測驗已提早結束。可查看下方結果與錄影；若要再測一次請稍候自動重新就定位。'
-        : '測驗已結束。預覽保留供確認站位；可查看下方結果與錄影回放。';
-    camStatus.classList.add('ok');
-  }
-  setTimeout(() => {
-    if (
-      state.stream &&
-      state.modelReady &&
-      !state.examRunning &&
-      !state.examPostRecordAnalyzing
-    ) {
-      beginPositioningPhase();
-    }
-  }, 1500);
+function finishExamAfterCameraReleased(mode = 'complete') {
+  const msg =
+    mode === 'early'
+      ? '測驗已提早結束，鏡頭已關閉。可查看結果；再測請按「開啟攝影機」。'
+      : '測驗已結束，鏡頭已關閉。可回放錄影或一鍵逐格分析；再測請按「開啟攝影機」。';
+  void stopExamCameraSession({ reason: msg });
   requestAnimationFrame(() => {
     $('examResultCard')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   });
@@ -2971,8 +3003,6 @@ function bindSavedRecordingsUi() {
         const analyzeBtn = e.target.closest('.btn-saved-analyze');
         const playBtn = e.target.closest('.btn-saved-play');
         const dlBtn = e.target.closest('.btn-saved-download');
-        const museBtn = e.target.closest('.btn-saved-muse-judgment');
-        const museRevBtn = e.target.closest('.btn-saved-muse-revision');
         const delBtn = e.target.closest('.btn-saved-delete');
         if (analyzeBtn?.dataset.id && !analyzeBtn.disabled) {
           await runSavedRecordingFrameAnalysis(Number(analyzeBtn.dataset.id), card);
@@ -2980,10 +3010,6 @@ function bindSavedRecordingsUi() {
           await playSavedRecording(Number(playBtn.dataset.id), card);
         } else if (dlBtn?.dataset.id) {
           await downloadSavedRecording(Number(dlBtn.dataset.id));
-        } else if (museBtn?.dataset.id) {
-          await runSavedRecordingMuseJudgment(Number(museBtn.dataset.id));
-        } else if (museRevBtn?.dataset.id) {
-          await runSavedRecordingMuseRevision(Number(museRevBtn.dataset.id));
         } else if (delBtn?.dataset.id) {
           await deleteSavedRecordingWithConfirm(Number(delBtn.dataset.id));
         }
@@ -3167,47 +3193,61 @@ async function setCameraFacing(facing) {
 function cameraErrorMessage(err) {
   const name = err?.name || '';
   if (name === 'NotAllowedError') {
-    return '相機權限遭拒絕。請在瀏覽器設定中允許相機，或使用下方「錄影備援／上傳影片」分析。';
+    return '相機權限遭拒絕。請在瀏覽器設定允許相機，或改用首頁「一鍵分析」選影片。';
   }
   if (name === 'NotFoundError') {
-    return '找不到相機裝置。請改用手機錄影後上傳分析。';
+    return '找不到相機。請改用首頁「一鍵分析」選既有影片。';
   }
-  return `無法開啟相機：${err?.message || err}。可改用錄影備援。`;
+  return `無法開啟相機：${err?.message || err}。可稍後再按「開啟攝影機」，或使用一鍵分析。`;
 }
 
-async function openCamera() {
-  showPanel('exam');
-  $('examResultCard').classList.add('hidden');
+async function startExamCameraSession() {
+  $('examResultCard')?.classList.add('hidden');
   resetExamFlowUi();
-  // 必須在 reset 的 cancel 之後、仍在點按手勢內解鎖，否則 iOS 會把解鎖句清掉
   unlockSpeechSynthesis();
   state.examRunning = false;
   examCounting = false;
   const video = $('examVideo');
   const camStatus = $('cameraStatus');
-  camStatus.classList.remove('error', 'ok');
-  camStatus.textContent = '正在請求相機…';
+  camStatus?.classList.remove('error', 'ok');
+  if (camStatus) camStatus.textContent = '正在請求相機…';
+  syncExamCameraIdleUi();
   loadPoseModel();
   try {
-    if (state.stream) state.stream.getTracks().forEach((t) => t.stop());
+    if (state.stream) {
+      state.stream.getTracks().forEach((t) => t.stop());
+      state.stream = null;
+    }
     stopExamPreviewLoop();
     state.stream = await navigator.mediaDevices.getUserMedia(getExamVideoConstraints());
     applyExamPreviewMirror();
     video.srcObject = state.stream;
     await video.play();
-    camStatus.textContent = state.modelReady
-      ? '攝影機已開啟。請全身入鏡站好，系統將自動就定位與倒數。'
-      : '攝影機已開啟。姿勢模型載入中，完成後將自動進入就定位。';
-    camStatus.classList.add('ok');
+    syncExamCameraIdleUi();
+    if (camStatus) {
+      camStatus.textContent = state.modelReady
+        ? '攝影機已開啟。請全身入鏡站好，穩定後將自動倒數。'
+        : '攝影機已開啟。姿勢模型載入中，完成後將自動就定位。';
+      camStatus.classList.add('ok');
+    }
     startExamPreviewLoop();
     tryStartExamPositioning();
     requestAnimationFrame(() => {
       $('examPreviewWrap')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
   } catch (e) {
-    camStatus.textContent = cameraErrorMessage(e);
-    camStatus.classList.add('error');
+    await stopExamCameraSession();
+    if (camStatus) {
+      camStatus.textContent = cameraErrorMessage(e);
+      camStatus.classList.add('error');
+    }
+    $('examCameraIdle')?.classList.remove('hidden');
   }
+}
+
+async function openCamera() {
+  showPanel('exam');
+  await startExamCameraSession();
 }
 
 function formatJudge(ev) {
@@ -3508,6 +3548,7 @@ function beginPositioningPhase() {
   camStatus.classList.add('ok');
   setExamPhaseOverlay('請站到全身入鏡');
   syncExamActionButtons();
+  syncExamCameraIdleUi();
   if (!examPreviewRaf) startExamPreviewLoop();
   examSession.positionTimeoutId = registerExamTimer(() => {
     if (examPhase !== EXAM_PHASE.POSITIONING || !examSession || examSession.cancelled) {
@@ -3723,17 +3764,12 @@ async function cancelExamSession(reasonText) {
   setExamPhaseOverlay('');
   hideVoiceFallbackHint();
   syncExamActionButtons();
-  const camStatus = $('cameraStatus');
-  camStatus.textContent =
-    reasonText || '測驗已取消：未計入成績、未保留錄影。調整站位後將自動重新就定位。';
-  camStatus.classList.add('ok');
   $('countdownDisplay').textContent = '—';
   examSession = null;
-  setTimeout(() => {
-    if (state.stream && state.modelReady && !state.examRunning) {
-      beginPositioningPhase();
-    }
-  }, 800);
+  await stopExamCameraSession({
+    reason:
+      reasonText || '測驗已取消：未計入成績。若要再測請按「開啟攝影機」。',
+  });
 }
 
 function onExamStopClick() {
@@ -3808,7 +3844,8 @@ async function finalizeExamSession(mode = 'complete', { instantResult } = {}) {
   $('examResultCard').classList.remove('hidden');
   applyExamTripleJudgmentUi();
   examSession = null;
-  scheduleExamRepositioningAfterAnalysis(mode);
+  state.examRunning = false;
+  finishExamAfterCameraReleased(mode);
 }
 
 async function runExamRecordingOfficialAnalysis(
@@ -4054,7 +4091,8 @@ function renderRecords() {
   list.forEach((r, i) => {
     const div = document.createElement('div');
     div.className = 'record-item';
-    div.innerHTML = `<div><strong>${r.student || '（未填）'}</strong><small>${r.date} · ${r.durationSec}秒 · 右腳 ${r.right}${r.accuracy != null ? ` · 準確率 ${(r.accuracy * 100).toFixed(0)}%` : ''}</small></div>`;
+    const studentBit = r.student ? `${r.student} · ` : '';
+    div.innerHTML = `<div><strong>${studentBit}${r.date}</strong><small>${r.durationSec} 秒 · 右腳 ${r.right}${r.accuracy != null ? ` · 準確率 ${(r.accuracy * 100).toFixed(0)}%` : ''}</small></div>`;
     const del = document.createElement('button');
     del.className = 'btn btn-danger';
     del.style.width = 'auto';
@@ -4075,7 +4113,7 @@ function saveCurrentRecord() {
   const stats = accuracyStats(scores.rightSuccessCount, $('manualRight').value);
   const rec = {
     date: new Date().toLocaleString('zh-TW'),
-    student: state.studentName || $('studentName').value.trim(),
+    student: state.studentName || $('studentName')?.value?.trim() || '',
     durationSec: state.durationSec,
     right: scores.rightSuccessCount,
     left: scores.leftReferenceCount,
@@ -4888,7 +4926,7 @@ function bindUi() {
     state.durationSec = Number(chip.dataset.sec);
   });
 
-  $('studentName').addEventListener('input', (e) => {
+  $('studentName')?.addEventListener('input', (e) => {
     state.studentName = e.target.value.trim();
   });
 
@@ -4908,8 +4946,8 @@ function bindUi() {
     saveSensitivity();
   };
 
-  $('btnOpenCamera').onclick = openCamera;
-  $('btnGoVideo').onclick = () => showPanel('video');
+  $('btnOpenCamera').onclick = () => void openCamera();
+  $('btnExamOpenCamera')?.addEventListener('click', () => void startExamCameraSession());
   $('btnStartExam').onclick = () => beginPositioningPhase();
   $('btnStopExam').onclick = () => onExamStopClick();
   $('btnManualStartCountdown').onclick = () => onManualStartCountdown();
@@ -5010,57 +5048,15 @@ function bindUi() {
     renderEventTable();
     refreshAccuracy();
   };
-  $('btnExportJson').onclick = () => exportDiagnostics('json');
-  $('btnExportCsv').onclick = () => exportDiagnostics('csv');
-
   $('btnExamOneClickAnalysis')?.addEventListener('click', () => {
     triggerExamOneClickFrameAnalysis();
   });
   $('btnExamFrameJudgment')?.addEventListener('click', () => {
     triggerExamOneClickFrameAnalysis();
   });
-  $('btnExamMuseJudgment')?.addEventListener('click', () => {
-    void runMuseJudgmentPrepare('exam');
-  });
-  $('btnExamApplyMuseReply')?.addEventListener('click', () => {
-    const v = Number($('examMuseRightInput')?.value);
-    if (!Number.isFinite(v) || v < 0) {
-      alert('請輸入有效的右腳次數（0 以上整數）。');
-      return;
-    }
-    state.examMuseRight = v;
-    state.examMuseState = MUSE_JUDGMENT_STATE.ANSWERED;
-    applyExamTripleJudgmentUi();
-  });
-  $('btnExamMuseRevision')?.addEventListener('click', () => {
-    void runMuseRevisionPrepare('exam');
-  });
-  $('examRevisionManualRight')?.addEventListener('input', () => {
-    applyExamJudgmentDiscrepancyRevisionUi();
-  });
-
   $('btnVideoFrameJudgment')?.addEventListener('click', () => {
     if (!state.videoFile) return;
     analyzeVideoFile();
-  });
-  $('btnVideoMuseJudgment')?.addEventListener('click', () => {
-    void runMuseJudgmentPrepare('video');
-  });
-  $('btnVideoApplyMuseReply')?.addEventListener('click', () => {
-    const v = Number($('videoMuseRightInput')?.value);
-    if (!Number.isFinite(v) || v < 0) {
-      alert('請輸入有效的右腳次數（0 以上整數）。');
-      return;
-    }
-    state.videoMuseRight = v;
-    state.videoMuseState = MUSE_JUDGMENT_STATE.ANSWERED;
-    applyVideoTripleJudgmentUi();
-  });
-  $('btnVideoMuseRevision')?.addEventListener('click', () => {
-    void runMuseRevisionPrepare('video');
-  });
-  $('videoRevisionManualRight')?.addEventListener('input', () => {
-    applyVideoJudgmentDiscrepancyRevisionUi();
   });
   $('btnExportRecordsCsv').onclick = () => {
     const list = loadRecords();
@@ -5084,6 +5080,7 @@ async function init() {
   await initRecordingStorage();
   await refreshSavedRecordingsUi();
   renderRecords();
+  syncExamCameraIdleUi();
 }
 
 init();

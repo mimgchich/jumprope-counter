@@ -183,6 +183,102 @@ input[type="range"] {
   font-weight: 600;
   cursor: pointer;
   text-align: center;
+  min-height: 56px;
+}
+
+.btn-hero-action,
+.btn-one-click-hero {
+  min-height: 58px;
+  font-size: 1.15rem;
+  border-radius: 18px;
+}
+
+.sport-hero {
+  text-align: center;
+  padding: 20px 16px;
+}
+
+.sport-hero-lead {
+  margin: 0 0 16px;
+  font-size: 1.2rem;
+  font-weight: 700;
+  line-height: 1.45;
+}
+
+.sport-steps {
+  margin: 0;
+  padding: 0 0 0 1.25rem;
+  text-align: left;
+  color: var(--muted);
+  line-height: 1.65;
+  font-size: 0.98rem;
+}
+
+.sport-section-title {
+  display: block;
+  margin: 0 0 12px;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.duration-grid .duration-chip {
+  min-height: 56px;
+  flex: 1 1 30%;
+  border-radius: 18px;
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+
+.sport-advanced summary,
+.sport-advanced-inline summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 1rem;
+  padding: 4px 0;
+  list-style-position: inside;
+}
+
+.sport-advanced .btn-advanced {
+  margin-top: 8px;
+}
+
+.sport-judgment-panel {
+  margin-bottom: 12px;
+}
+
+.sport-judgment-line {
+  margin: 0 0 10px;
+  font-size: 1.15rem;
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.sport-judgment-instant {
+  color: var(--accent2);
+}
+
+.sport-judgment-frame {
+  color: var(--accent);
+}
+
+.exam-camera-idle {
+  text-align: center;
+  padding: 28px 12px;
+  border-radius: var(--radius);
+  background: #0b1220;
+  border: 1px dashed #334155;
+  margin-bottom: 12px;
+}
+
+.exam-idle-text {
+  margin: 0 0 14px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+#examPreviewWrap.hidden {
+  display: none;
 }
 
 .btn-primary {

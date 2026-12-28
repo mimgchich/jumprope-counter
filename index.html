@@ -1,9 +1,10 @@
 <!DOCTYPE html>
 <html
     lang="zh-Hant"
-    data-app-version="20261228-2"
-    data-app-version-label="同卡分析版（12/28）"
+    data-app-version="20261228-3"
+    data-app-version-label="運動版（12/28）"
     data-app-updated="2026-12-28"
+    data-camera-lifecycle="manual-only"
   >
   <head>
     <meta charset="UTF-8" />
@@ -12,7 +13,7 @@
       content="width=device-width, initial-scale=1, viewport-fit=cover"
     />
     <title>跳繩計算</title>
-    <link rel="stylesheet" href="style.css?v=20261228-2" />
+    <link rel="stylesheet" href="style.css?v=20261228-3" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link
       href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;600;700&display=swap"
@@ -39,11 +40,62 @@
 
     <main>
       <section id="panel-quiz" class="panel active">
-        <div class="card card-one-click-home">
-          <h2>一鍵分析</h2>
-          <p class="muted one-click-lead">
-            選影片後自動在本機逐格判定，<strong>只算右腳</strong>；不需再按「開始分析」、不需下載、不需上傳伺服器。
+        <div class="card sport-hero">
+          <p class="sport-hero-lead">看著鏡頭跳，自動幫你數右腳</p>
+          <ol class="sport-steps">
+            <li>把手機擺好，讓全身入鏡</li>
+            <li>按<strong>開啟攝影機</strong>，定位完成後聽倒數</li>
+            <li>開始跳，時間到會自動停並關閉鏡頭</li>
+          </ol>
+        </div>
+
+        <div class="card sport-duration-card">
+          <h2 class="sport-section-title">測驗時間</h2>
+          <div class="duration-grid chip-row" id="durationChips">
+            <button type="button" class="chip duration-chip selected" data-sec="30">30 秒</button>
+            <button type="button" class="chip duration-chip" data-sec="60">1 分鐘</button>
+            <button type="button" class="chip duration-chip" data-sec="120">2 分鐘</button>
+          </div>
+        </div>
+
+        <div class="card sport-camera-pick">
+          <label class="sport-section-title">鏡頭</label>
+          <div class="chip-row" id="cameraFacingChips">
+            <button type="button" class="chip facing-chip selected" data-facing="environment">
+              後鏡頭（預設）
+            </button>
+            <button type="button" class="chip facing-chip" data-facing="user">前鏡頭</button>
+          </div>
+          <p class="muted facing-hint hidden" id="cameraMirrorHint">
+            前鏡頭預覽為鏡像方便站位；判定仍用原始座標，左右腳不會弄反。
           </p>
+        </div>
+
+        <details class="card sport-advanced">
+          <summary>進階設定（靈敏度）</summary>
+          <p class="muted sport-advanced-note">數值儲存在本機，不會因更新運動版而清除。</p>
+          <label>抬腳門檻 <span id="liftVal">5.0%</span></label>
+          <input type="range" id="liftThreshold" min="2" max="12" step="0.5" value="5" />
+          <label>手腕容忍 <span id="wristVal">0.15 秒</span></label>
+          <input type="range" id="wristTolerance" min="5" max="35" step="1" value="15" />
+          <label>最低信心 <span id="confVal">70%</span></label>
+          <input type="range" id="minConfidence" min="50" max="95" step="5" value="70" />
+          <button type="button" class="btn btn-secondary btn-advanced" id="btnImportSens">
+            匯入調校設定文字
+          </button>
+          <button type="button" class="btn btn-secondary btn-advanced" id="btnResetSensDefault">
+            恢復程式預設
+          </button>
+        </details>
+
+        <button type="button" class="btn btn-primary btn-hero-action" id="btnOpenCamera">
+          開啟攝影機
+        </button>
+        <p class="status quiz-camera-hint muted" id="quizCameraHint">
+          不會自動開啟鏡頭；按上方按鈕後才會請求相機權限。
+        </p>
+
+        <div class="card card-one-click-home">
           <button type="button" class="btn btn-primary btn-one-click-hero" id="btnQuizOneClick">
             一鍵分析：選影片直接判定右腳
           </button>
@@ -54,91 +106,14 @@
             class="hidden"
           />
           <p class="muted one-click-footnote">
-            也可先「開啟攝影機測驗」；測驗結束後結果區最上方有<strong>一鍵分析</strong>可直接判定保留錄影。
+            測驗結束後也可在結果區或下方保留錄影卡片直接分析，不需下載再上傳。
           </p>
         </div>
-
-        <div class="card card-judgment-guide">
-          <h2>三種判定與 Muse 按鍵在哪？</h2>
-          <p class="muted judgment-guide-lead">
-            攝影測完或選影片分析後，請在<strong>結果區</strong>（同一頁往下捲）依序找到：
-          </p>
-          <ul class="judgment-guide-list">
-            <li>
-              <strong>一鍵分析／逐格判定</strong>：本機慢速 30fps 取樣，只顯示右腳次數
-            </li>
-            <li>
-              <strong>上傳 Muse 判定</strong>：下載影片與診斷 JSON，手動傳到 Muse 對話
-            </li>
-            <li>
-              <strong>上傳 Muse 修訂</strong>：三種次數差異大時，打包請 Muse 修訂規則
-            </li>
-          </ul>
-        </div>
-
-        <div class="card">
-          <h2>測驗設定</h2>
-          <p class="muted">僅計算並顯示右腳成功次數；左腳不計分、畫面不顯示。</p>
-          <label>測驗時間</label>
-          <div class="chip-row" id="durationChips">
-            <button type="button" class="chip selected" data-sec="30">30 秒</button>
-            <button type="button" class="chip" data-sec="60">1 分鐘</button>
-            <button type="button" class="chip" data-sec="120">2 分鐘</button>
-          </div>
-          <label for="studentName">學生姓名或座號（可略過）</label>
-          <input type="text" id="studentName" placeholder="例如：3號 王小明" autocomplete="name" />
-        </div>
-
-        <div class="card">
-          <h2>靈敏度（儲存於本機）</h2>
-          <label>抬腳門檻 <span id="liftVal">5.0%</span></label>
-          <input type="range" id="liftThreshold" min="2" max="12" step="0.5" value="5" />
-          <label>手腕容忍 <span id="wristVal">0.15 秒</span></label>
-          <input type="range" id="wristTolerance" min="5" max="35" step="1" value="15" />
-          <label>最低信心 <span id="confVal">70%</span></label>
-          <input type="range" id="minConfidence" min="50" max="95" step="5" value="70" />
-          <button type="button" class="btn btn-secondary" id="btnImportSens">
-            匯入調校設定文字
-          </button>
-          <button type="button" class="btn btn-secondary" id="btnResetSensDefault">
-            恢復預設（抬腳 5.0%、手腕 0.15 秒、信心 70%）
-          </button>
-        </div>
-
-        <div class="card">
-          <label>測驗鏡頭</label>
-          <div class="chip-row" id="cameraFacingChips">
-            <button type="button" class="chip facing-chip selected" data-facing="environment">
-              後鏡頭（預設）
-            </button>
-            <button type="button" class="chip facing-chip" data-facing="user">前鏡頭</button>
-          </div>
-          <p class="muted facing-hint hidden" id="cameraMirrorHint">
-            前鏡頭預覽為鏡像方便站位；骨架標記已同步鏡像，跳繩判定仍用原始畫面座標，左右腳不會弄反。
-          </p>
-        </div>
-
-        <button type="button" class="btn btn-primary" id="btnOpenCamera">
-          開啟攝影機測驗
-        </button>
-        <button type="button" class="btn btn-secondary" id="btnGoVideo">
-          上傳影片分析
-        </button>
-        <label class="btn btn-secondary" id="labelCaptureVideo">
-          手機錄影備援（拍完自動分析）
-          <input
-            type="file"
-            id="inputCaptureVideo"
-            accept="video/*"
-            capture="environment"
-            class="hidden"
-          />
-        </label>
 
         <div class="card saved-recordings-card" id="savedRecordingsCardQuiz">
           <h2>本機保留錄影</h2>
           <p class="muted saved-recordings-note">
-            錄影保留在本機瀏覽器（IndexedDB），不會上傳。每支錄影可在下方同一區塊<strong>一鍵逐格分析</strong>、回放、下載、打包 Muse 判定／修訂（須手動傳至 Muse 對話）或刪除。僅保留最近 5 次；重要影片請先下載。
+            錄影保留在本機（IndexedDB），不上傳。每支可<strong>逐格分析</strong>、回放、下載或刪除；僅保留最近 5 次。
           </p>
           <p class="status saved-recordings-idb-notice hidden" data-role="idb-notice"></p>
           <div class="saved-recordings-list" data-role="list"></div>
@@ -164,16 +139,24 @@
 
       <section id="panel-exam" class="panel">
         <div class="card">
-          <label class="exam-facing-label">測驗鏡頭</label>
+          <label class="exam-facing-label">鏡頭</label>
           <div class="chip-row" id="examCameraFacingChips">
             <button type="button" class="chip facing-chip selected" data-facing="environment">
-              後鏡頭（預設）
+              後鏡頭
             </button>
             <button type="button" class="chip facing-chip" data-facing="user">前鏡頭</button>
           </div>
           <p class="muted facing-hint hidden" id="examCameraMirrorHint">
-            前鏡頭預覽為鏡像方便站位；骨架標記已同步鏡像，跳繩判定仍用原始畫面座標，左右腳不會弄反。
+            前鏡頭預覽為鏡像；判定座標不鏡像，左右腳正確。
           </p>
+
+          <div id="examCameraIdle" class="exam-camera-idle hidden">
+            <p class="exam-idle-text">鏡頭已關閉。若要再測一次，請按下方按鈕重新開啟並定位。</p>
+            <button type="button" class="btn btn-primary btn-hero-action" id="btnExamOpenCamera">
+              開啟攝影機
+            </button>
+          </div>
+
           <div class="video-wrap exam-preview-wrap" id="examPreviewWrap">
             <video id="examVideo" playsinline muted></video>
             <canvas id="examCanvas" aria-hidden="true"></canvas>
@@ -197,7 +180,7 @@
               <div class="big" id="countdownDisplay">—</div>
             </div>
             <div>
-              <div class="label">右腳次數（計分）</div>
+              <div class="label">右腳次數</div>
               <div class="big" id="rightCountDisplay">0</div>
             </div>
           </div>
@@ -217,14 +200,12 @@
             </button>
           </div>
         </div>
+
         <div class="card hidden" id="examResultCard">
-          <h2>測驗結果（三種判定對照）</h2>
-          <div class="triple-judgment-panel" aria-live="polite">
-            <p class="triple-judgment-instant" id="examInstantJudgment">即時判定：右腳 0 下</p>
-            <div class="triple-judgment-cols">
-              <p class="triple-judgment-col" id="examFrameJudgment">逐格判定：—</p>
-              <p class="triple-judgment-col" id="examMuseJudgment">Muse判定：待傳送</p>
-            </div>
+          <h2>測驗結果</h2>
+          <div class="sport-judgment-panel" aria-live="polite">
+            <p class="sport-judgment-line sport-judgment-instant" id="examInstantJudgment">即時判定：右腳 0 下</p>
+            <p class="sport-judgment-line sport-judgment-frame" id="examFrameJudgment">逐格判定：—</p>
           </div>
           <button
             type="button"
@@ -235,81 +216,17 @@
             一鍵分析（逐格判定右腳）
           </button>
           <p class="muted judgment-btn-hint exam-one-click-hint" id="examOneClickHint">
-            測驗結束且保留錄影後可按；自動慢速 30fps 取樣，只算右腳。
+            測驗結束且保留錄影後可按；慢速 30fps 取樣，只算右腳。
           </p>
-          <p
-            class="judgment-discrepancy-notice judgment-discrepancy-info"
-            id="examJudgmentDiscrepancyNotice"
-            role="status"
-          >
-            完成逐格判定後可比較即時與逐格；若再完成 Muse 對照，差距大時建議「上傳 Muse 修訂」。
+          <p id="examFrameAnalyzeNotice" class="muted hidden">
+            逐格分析較慢，30 秒影片約需 1 分鐘，請勿離開頁面。
           </p>
-          <div class="judgment-actions-card">
-            <button type="button" class="btn btn-secondary" id="btnExamFrameJudgment" disabled>
-              逐格判定
-            </button>
-            <p class="muted judgment-btn-hint" id="examFrameJudgmentHint">
-              測驗結束且保留錄影後可按。以慢速 30fps 取樣分析，30 秒影片約需 1 分鐘，請勿離開頁面。
-            </p>
-            <p id="examFrameAnalyzeNotice" class="muted hidden">
-              逐格分析較慢，30 秒影片約需 1 分鐘，請勿離開頁面。
-            </p>
-            <div class="progress-bar hidden" id="examFrameAnalyzeProgressWrap">
-              <i id="examFrameAnalyzeProgress"></i>
-            </div>
-            <p id="examFrameAnalyzeStatus" class="status hidden" role="status"></p>
-            <button type="button" class="btn btn-secondary" id="btnExamMuseJudgment">
-              上傳 Muse 判定
-            </button>
-            <p class="muted judgment-btn-hint" id="examMuseJudgmentHint">
-              按下後下載影片與診斷檔，傳到 Muse 對話即可判定，約 5–10 分鐘回覆。
-            </p>
-            <p class="muted muse-static-limit">
-              本頁為 GitHub Pages 靜態網站，無法直接把影片上傳到 Muse 對話，也無法自動接收 Muse 判定結果，請手動傳送檔案。
-            </p>
-            <div class="muse-guide hidden" id="examMuseGuide">
-              <p class="status ok"><strong>Muse 判定步驟</strong></p>
-              <ol class="muse-steps">
-                <li>確認已下載<strong>錄影影片</strong>與<strong>診斷 JSON</strong>（若分享失敗請用下載檔）。</li>
-                <li>開啟 Muse 對話，一併附上影片與 JSON。</li>
-                <li>請 Muse 依診斷事件與設定判定<strong>右腳</strong>成功次數。</li>
-                <li>約 5–10 分鐘後於 Muse 回覆查看結果，並可於下方填入對照。</li>
-              </ol>
-              <div class="muse-answer-row">
-                <label for="examMuseRightInput">Muse 回覆右腳次數（選填，僅本機對照）</label>
-                <div class="muse-answer-controls">
-                  <input type="number" id="examMuseRightInput" min="0" step="1" placeholder="由 Muse 回覆填入" />
-                  <button type="button" class="btn btn-secondary" id="btnExamApplyMuseReply">更新 Muse 判定</button>
-                </div>
-              </div>
-            </div>
-            <button type="button" class="btn btn-secondary btn-muse-revision" id="btnExamMuseRevision" disabled>
-              上傳 Muse 修訂
-            </button>
-            <p class="muted judgment-btn-hint" id="examMuseRevisionHint">
-              三種次數差異大或覺得不準時可按；會打包影片、診斷與三種次數請 Muse 修訂規則（約 5–10 分鐘）。
-            </p>
-            <div class="muse-revision-manual-row">
-              <label for="examRevisionManualRight">人工右腳次數（選填，修訂對照）</label>
-              <input
-                type="number"
-                id="examRevisionManualRight"
-                min="0"
-                step="1"
-                placeholder="教師現場計數"
-              />
-            </div>
-            <div class="muse-guide hidden" id="examMuseRevisionGuide">
-              <p class="status ok"><strong>Muse 修訂步驟</strong></p>
-              <ol class="muse-steps">
-                <li>確認已下載<strong>錄影影片</strong>、<strong>修訂 JSON</strong>與<strong>說明文字</strong>。</li>
-                <li>開啟 Muse 對話，附上影片與兩個檔案，請 Muse<strong>修訂判定規則</strong>（僅右腳）。</li>
-                <li>修訂完成並更新 GitHub Pages 後，回到本頁按「檢查更新」載入新版，再測一次會越來越準。</li>
-              </ol>
-            </div>
+          <div class="progress-bar hidden" id="examFrameAnalyzeProgressWrap">
+            <i id="examFrameAnalyzeProgress"></i>
           </div>
+          <p id="examFrameAnalyzeStatus" class="status hidden" role="status"></p>
           <p class="muted exam-recording-note">
-            錄影自倒數「開始」後起算（不含就定位與開場 5–1 倒數），便於對照計數起點。即時測驗畫面會完整顯示「定位完成」至「開始」字幕；錄影回放字幕自「開始」（時間 0）起，與語音報數／最後五秒／結果句同步。新錄影會一併保存字幕時間軸。
+            錄影自倒數「開始」後起算。回放字幕與語音報數自「開始」同步。
           </p>
           <div class="video-wrap exam-replay-wrap hidden" id="examRecordingSection">
             <video id="examReplayVideo" controls playsinline></video>
@@ -329,46 +246,24 @@
           <button type="button" class="btn btn-secondary hidden" id="btnDownloadExamRecording">
             下載錄影影片
           </button>
-          <button type="button" class="btn btn-secondary" id="btnExamManualReview">
+          <button type="button" class="btn btn-secondary hidden" id="btnExamManualReview">
             查看詳細檢驗
           </button>
           <button type="button" class="btn btn-secondary" id="btnExamSaveRecord">
             存入成績紀錄
           </button>
-        </div>
-
-        <div class="card saved-recordings-card" id="savedRecordingsCardExam">
-          <h2>本機保留錄影</h2>
-          <p class="muted saved-recordings-note">
-            錄影保留在本機瀏覽器（IndexedDB），不會上傳。每支錄影可在下方同一區塊<strong>一鍵逐格分析</strong>、回放、下載、打包 Muse 判定／修訂（須手動傳至 Muse 對話）或刪除。僅保留最近 5 次；重要影片請先下載。
-          </p>
-          <p class="status saved-recordings-idb-notice hidden" data-role="idb-notice"></p>
-          <div class="saved-recordings-list" data-role="list"></div>
-          <div class="video-wrap saved-replay-wrap hidden" data-role="preview-wrap">
-            <video data-role="preview" controls playsinline></video>
-            <div class="exam-replay-overlay" data-replay-overlay aria-hidden="true">
-              <div class="exam-live-top-counts hidden" data-role="replay-top">
-                <span data-role="replay-top-right">右腳 0</span>
-              </div>
-              <div class="exam-foot-markers hidden" data-role="replay-foot-markers">
-                <div class="exam-foot-marker exam-foot-marker-screen-left" data-role="marker-screen-left"></div>
-                <div class="exam-foot-marker exam-foot-marker-screen-right" data-role="marker-screen-right"></div>
-              </div>
-              <p class="exam-voice-subtitle replay-voice-subtitle hidden" data-role="replay-subtitle" aria-live="polite"></p>
-              <p class="exam-replay-timeline-notice hidden" data-role="no-timeline"></p>
-            </div>
-          </div>
-          <button type="button" class="btn btn-secondary btn-clear-saved-recordings" data-role="clear">
-            清除保留錄影
+          <p id="resultRight" class="hidden" aria-hidden="true">0</p>
+          <button type="button" class="btn btn-secondary hidden" id="btnExamFrameJudgment" disabled aria-hidden="true">
+            逐格判定
           </button>
         </div>
       </section>
 
       <section id="panel-video" class="panel">
         <div class="card">
-          <h2>上傳影片分析</h2>
+          <h2>影片分析</h2>
           <p class="muted">
-            影片僅在本機分析，不會上傳。<strong>預設分析整支影片</strong>（與 Muse Space 一致）；可選分析起點，並可勾選「限制為所選測驗秒數」。手機錄影備援仍只算錄影開始後的前 N 秒測驗時間。分析預覽的語音字幕為<strong>依測驗窗推算</strong>（以分析起點為「開始」），與即時測驗錄影之完整開場倒數不同。
+            影片僅在本機分析。選檔後會自動開始逐格判定（只算右腳）。
           </p>
           <label for="videoFile">選擇 mp4 / mov / webm</label>
           <input type="file" id="videoFile" accept="video/mp4,video/quicktime,video/webm,video/*" />
@@ -380,27 +275,27 @@
           >
             一鍵分析：開始逐格判定右腳
           </button>
-          <p class="muted one-click-video-note" id="videoOneClickNote">
-            選好影片後會<strong>自動開始</strong>本機逐格分析（預設整支影片）；亦可調整下方進階選項後再按此鈕。
-          </p>
-          <label for="videoStartSec">分析起點（秒，可略過＝0）</label>
-          <input type="number" id="videoStartSec" min="0" step="0.1" value="0" />
-          <label class="checkbox-row">
-            <input type="checkbox" id="limitAnalysisWindow" />
-            限制為所選測驗秒數（未勾選則分析整支影片）
-          </label>
-          <label>畫面方向</label>
-          <select id="rotationSelect">
-            <option value="auto">自動偵測</option>
-            <option value="0">不旋轉</option>
-            <option value="90">順時針 90°</option>
-            <option value="180">180°</option>
-            <option value="270">逆時針 90°</option>
-          </select>
-          <p id="rotationHint" class="status"></p>
-          <button type="button" class="btn btn-secondary" id="btnAnalyzeVideo" disabled>
-            重新分析（套用目前進階設定）
-          </button>
+          <details class="sport-advanced-inline">
+            <summary>進階選項</summary>
+            <label for="videoStartSec">分析起點（秒，0＝從頭）</label>
+            <input type="number" id="videoStartSec" min="0" step="0.1" value="0" />
+            <label class="checkbox-row">
+              <input type="checkbox" id="limitAnalysisWindow" />
+              限制為所選測驗秒數
+            </label>
+            <label>畫面方向</label>
+            <select id="rotationSelect">
+              <option value="auto">自動偵測</option>
+              <option value="0">不旋轉</option>
+              <option value="90">順時針 90°</option>
+              <option value="180">180°</option>
+              <option value="270">逆時針 90°</option>
+            </select>
+            <p id="rotationHint" class="status"></p>
+            <button type="button" class="btn btn-secondary" id="btnAnalyzeVideo" disabled>
+              重新分析（套用進階設定）
+            </button>
+          </details>
           <p class="muted" id="videoSampleSlowNotice">逐格分析較慢，30 秒影片約需 1 分鐘，請勿離開頁面。</p>
           <div class="progress-bar"><i id="videoProgress"></i></div>
           <div id="videoAnalyzeStatus" class="status"></div>
@@ -421,96 +316,28 @@
           </div>
         </div>
         <div class="card hidden" id="resultCard">
-          <h2>分析結果（三種判定對照）</h2>
-          <div class="triple-judgment-panel" aria-live="polite">
-            <p class="triple-judgment-instant triple-judgment-instant-secondary" id="videoInstantJudgment">
-              即時判定：—（上傳影片無即時）
-            </p>
-            <div class="triple-judgment-cols">
-              <p class="triple-judgment-col" id="videoFrameJudgment">逐格判定：—</p>
-              <p class="triple-judgment-col" id="videoMuseJudgment">Muse判定：待傳送</p>
-            </div>
-          </div>
-          <p
-            class="judgment-discrepancy-notice judgment-discrepancy-info"
-            id="videoJudgmentDiscrepancyNotice"
-            role="status"
-          >
-            目前僅有逐格判定。完成 Muse 判定並填入回覆次數後，可比較差異；差距大時建議「上傳 Muse 修訂」。
-          </p>
+          <h2>分析結果</h2>
+          <p class="sport-judgment-line sport-judgment-frame" id="videoFrameJudgment">逐格判定：—</p>
           <p id="resultRight" class="hidden" aria-hidden="true">0</p>
           <p id="resultAnalyzeMeta" class="status muted"></p>
-          <div class="judgment-actions-card">
-            <button type="button" class="btn btn-primary" id="btnVideoFrameJudgment" disabled>
-              逐格判定
-            </button>
-            <p class="muted judgment-btn-hint" id="videoFrameJudgmentHint">
-              與上方一鍵分析相同；選片後會自動開始。慢速 30fps 取樣，30 秒影片約需 1 分鐘。
-            </p>
-            <button type="button" class="btn btn-secondary" id="btnVideoMuseJudgment" disabled>
-              上傳 Muse 判定
-            </button>
-            <p class="muted judgment-btn-hint" id="videoMuseJudgmentHint">
-              按下後下載影片與診斷檔，傳到 Muse 對話即可判定，約 5–10 分鐘回覆。
-            </p>
-            <p class="muted muse-static-limit">
-              本頁為 GitHub Pages 靜態網站，無法直接把影片上傳到 Muse 對話，也無法自動接收 Muse 判定結果，請手動傳送檔案。
-            </p>
-            <div class="muse-guide hidden" id="videoMuseGuide">
-              <p class="status ok"><strong>Muse 判定步驟</strong></p>
-              <ol class="muse-steps">
-                <li>確認已下載<strong>影片檔</strong>與<strong>診斷 JSON</strong>。</li>
-                <li>開啟 Muse 對話，一併附上影片與 JSON。</li>
-                <li>請 Muse 判定<strong>右腳</strong>成功次數。</li>
-                <li>約 5–10 分鐘後於 Muse 回覆查看，可於下方填入對照。</li>
-              </ol>
-              <div class="muse-answer-row">
-                <label for="videoMuseRightInput">Muse 回覆右腳次數（選填）</label>
-                <div class="muse-answer-controls">
-                  <input type="number" id="videoMuseRightInput" min="0" step="1" placeholder="由 Muse 回覆填入" />
-                  <button type="button" class="btn btn-secondary" id="btnVideoApplyMuseReply">更新 Muse 判定</button>
-                </div>
-              </div>
-            </div>
-            <button type="button" class="btn btn-secondary btn-muse-revision" id="btnVideoMuseRevision" disabled>
-              上傳 Muse 修訂
-            </button>
-            <p class="muted judgment-btn-hint" id="videoMuseRevisionHint">
-              三種次數差異大或覺得不準時可按；會打包影片、診斷與三種次數請 Muse 修訂規則（約 5–10 分鐘）。
-            </p>
-            <div class="muse-revision-manual-row">
-              <label for="videoRevisionManualRight">人工右腳次數（選填，修訂對照）</label>
-              <input
-                type="number"
-                id="videoRevisionManualRight"
-                min="0"
-                step="1"
-                placeholder="教師現場計數"
-              />
-            </div>
-            <div class="muse-guide hidden" id="videoMuseRevisionGuide">
-              <p class="status ok"><strong>Muse 修訂步驟</strong></p>
-              <ol class="muse-steps">
-                <li>確認已下載<strong>影片</strong>、<strong>修訂 JSON</strong>與<strong>說明文字</strong>。</li>
-                <li>開啟 Muse 對話附上檔案，請 Muse<strong>修訂判定規則</strong>（僅右腳）。</li>
-                <li>規則更新後按「檢查更新」再分析，越測越準。</li>
-              </ol>
-            </div>
-          </div>
+          <button type="button" class="btn btn-secondary hidden" id="btnVideoFrameJudgment" disabled aria-hidden="true">
+            逐格判定
+          </button>
           <button type="button" class="btn btn-secondary" id="btnManualReview">
-            人工檢驗與匯出
+            詳細檢驗
           </button>
           <button type="button" class="btn btn-secondary" id="btnSaveRecord">
             存入成績紀錄
           </button>
+          <input type="file" id="inputCaptureVideo" accept="video/*" capture="environment" class="hidden" />
         </div>
       </section>
 
       <section id="panel-manual" class="panel">
         <div class="card">
-          <h2>人工檢驗</h2>
-          <label for="manualRight">人工右腳次數（對照準確率）</label>
-          <input type="number" id="manualRight" min="0" step="1" placeholder="由教師現場計數" />
+          <h2>詳細檢驗</h2>
+          <label for="manualRight">人工右腳次數（對照）</label>
+          <input type="number" id="manualRight" min="0" step="1" placeholder="教師現場計數" />
           <p id="accuracyStats" class="status"></p>
           <div class="timeline">
             <table id="eventTable">
@@ -526,17 +353,13 @@
             </table>
           </div>
           <button type="button" class="btn btn-secondary" id="btnAddEvent">新增漏判事件</button>
-          <button type="button" class="btn btn-secondary" id="btnExportJson">匯出診斷 JSON</button>
-          <button type="button" class="btn btn-secondary" id="btnExportCsv">匯出診斷 CSV</button>
         </div>
       </section>
 
       <section id="panel-records" class="panel">
         <div class="card">
           <h2>成績紀錄</h2>
-          <p class="muted">
-            僅保存數字與設定摘要，不保存影片。繩子本身未偵測；建議斜前方 45°、3–4 公尺、全身入鏡拍攝。
-          </p>
+          <p class="muted">僅保存時間、秒數與右腳次數，不含影片。</p>
           <div id="recordsList"></div>
           <button type="button" class="btn btn-secondary" id="btnExportRecordsCsv">
             匯出成績 CSV
@@ -548,16 +371,13 @@
         <div class="card">
           <h2>使用說明</h2>
           <ul>
-            <li>選擇測驗時間與學生資料後，點「開啟攝影機測驗」；瀏覽器會請求相機權限（優先後鏡頭）。</li>
-            <li>開啟鏡頭後請全身入鏡就定位；就緒後會語音播報測驗時間並倒數 5–1，「開始」後才計數與錄影。</li>
-            <li>若相機無法使用，可用「手機錄影備援」或上傳既有影片，皆在本機分析。</li>
-            <li>僅計算並顯示右腳成功；左腳不計分、畫面不顯示；灰色／重啟預備跳等不計分。</li>
-            <li>上傳影片預設分析整支；可勾選限制測驗秒數。手機錄影備援仍只算前 N 秒。</li>
-            <li>影片分析可調方向；自動偵測若「不旋轉」站正分數 ≥ 0.55 則鎖定不旋轉。</li>
-            <li>攝影測驗結束顯示<strong>即時判定</strong>並語音報結果；<strong>逐格判定</strong>須按鈕觸發；<strong>Muse 判定</strong>須自行下載影片與診斷 JSON 傳至 Muse（靜態頁無法自動上傳或回傳）。</li>
-            <li>若即時、逐格與 Muse 次數相差較大，請用<strong>上傳 Muse 修訂</strong>打包影片、修訂 JSON 與三種次數；Muse 修訂 <code>judge.js</code> 後，請按頁面<strong>檢查更新</strong>載入新版，反覆測試會越來越準。</li>
-            <li>人工檢驗可修正事件並匯出 JSON/CSV 診斷（不含影片與姓名）。</li>
-            <li>測驗與回放／分析預覽會在影片上方同步語音字幕；錄影字幕自「開始」起（不含就定位與開場倒數），即時測驗畫面則含完整開場。舊版未保存時間軸或字幕軸的錄影僅能播放影片。</li>
+            <li>首頁選測驗時間後，按<strong>開啟攝影機</strong>才會請求相機（不會一進頁面就開鏡頭）。</li>
+            <li>全身入鏡穩定後語音「定位完成」→ 五、四、三、二、一、開始；計數與錄影自此起算。</li>
+            <li>最後五秒倒數後「停」，鏡頭關閉；要再測請再按開啟攝影機。</li>
+            <li>僅計算並顯示右腳；左腳不計分。灰階／重啟預備不計。</li>
+            <li>一鍵分析可在首頁選影片，或對保留錄影／測驗結果直接逐格判定。</li>
+            <li>靈敏度在首頁「進階設定」，儲存於本機。</li>
+            <li>頁面頂部可檢查更新以載入新版程式。</li>
           </ul>
         </div>
       </section>
@@ -569,6 +389,6 @@
       <button type="button" data-panel="help">使用說明</button>
     </nav>
 
-    <script type="module" src="app.js?v=20261228-2"></script>
+    <script type="module" src="app.js?v=20261228-3"></script>
   </body>
 </html>
