@@ -907,6 +907,45 @@ export function canTriggerFrameJudgment(frameState) {
   );
 }
 
+/** 一鍵分析：選片後自動開始本機逐格判定（入口追蹤，不影響判定規則） */
+export const ONE_CLICK_ANALYSIS_ENTRY = {
+  QUIZ_HOME: 'quiz_home',
+  EXAM_RESULT: 'exam_result',
+  VIDEO_FILE_INPUT: 'video_file_input',
+  CAPTURE_BACKUP: 'capture_backup',
+};
+
+export function shouldAutoStartVideoAnalysisOnFileSelected(entry) {
+  return (
+    entry === ONE_CLICK_ANALYSIS_ENTRY.QUIZ_HOME ||
+    entry === ONE_CLICK_ANALYSIS_ENTRY.VIDEO_FILE_INPUT ||
+    entry === ONE_CLICK_ANALYSIS_ENTRY.CAPTURE_BACKUP
+  );
+}
+
+export function canRunOneClickExamFrameAnalysis({
+  hasRecording = false,
+  frameState,
+  analyzing = false,
+} = {}) {
+  return (
+    !!hasRecording &&
+    canTriggerFrameJudgment(frameState) &&
+    !analyzing
+  );
+}
+
+export function resolveOneClickExamPrimaryButtonLabel({
+  frameState,
+  analyzing = false,
+} = {}) {
+  if (analyzing) return '一鍵分析進行中…';
+  if (frameState === FRAME_JUDGMENT_STATE.DONE) {
+    return '重新一鍵分析（逐格判定右腳）';
+  }
+  return '一鍵分析（逐格判定右腳）';
+}
+
 /**
  * 三種判定並列顯示文案（僅右腳）。
  * @param {'exam'|'video'} context
@@ -933,7 +972,7 @@ export function formatTripleJudgmentDisplay({
       frameText = '逐格判定：—（無錄影／影片）';
       break;
     case FRAME_JUDGMENT_STATE.READY:
-      frameText = '逐格判定：—（請按「逐格判定」）';
+      frameText = '逐格判定：—（請按「一鍵分析」或「逐格判定」）';
       break;
     case FRAME_JUDGMENT_STATE.ANALYZING:
       frameText = '逐格判定：分析中…';

@@ -842,6 +842,64 @@ nav.bottom-nav button.active {
   margin-top: 0;
 }
 
+.card-one-click-home {
+  border-color: #22c55e;
+  background: linear-gradient(165deg, #1a2e28 0%, var(--card) 55%);
+}
+
+.card-judgment-guide {
+  border-color: #38bdf8;
+}
+
+.one-click-lead,
+.one-click-footnote,
+.judgment-guide-lead {
+  line-height: 1.5;
+  font-size: 0.92rem;
+}
+
+.one-click-footnote {
+  margin-bottom: 0;
+}
+
+.judgment-guide-list {
+  margin: 8px 0 0;
+  padding-left: 1.15rem;
+  font-size: 0.9rem;
+  line-height: 1.55;
+  color: var(--text);
+}
+
+.judgment-guide-list strong {
+  color: var(--accent2);
+}
+
+.btn-one-click-hero,
+.btn-one-click-exam,
+.btn-one-click-video {
+  min-height: 56px;
+  padding-top: 18px;
+  padding-bottom: 18px;
+  font-size: 1.12rem;
+  font-weight: 700;
+}
+
+.btn-one-click-exam {
+  margin-top: 4px;
+  margin-bottom: 0;
+}
+
+.exam-one-click-hint {
+  margin-top: 6px;
+  margin-bottom: 12px;
+}
+
+.one-click-video-note {
+  margin: 4px 0 14px;
+  font-size: 0.9rem;
+  line-height: 1.45;
+}
+
 .judgment-btn-hint {
   margin: 4px 0 12px;
   font-size: 0.84rem;

@@ -1,9 +1,9 @@
 <!DOCTYPE html>
 <html
     lang="zh-Hant"
-    data-app-version="20261227-14"
-    data-app-version-label="Muse 修訂按鍵版（12/27）"
-    data-app-updated="2026-12-27"
+    data-app-version="20261228-1"
+    data-app-version-label="一鍵分析版（12/28）"
+    data-app-updated="2026-12-28"
   >
   <head>
     <meta charset="UTF-8" />
@@ -12,7 +12,7 @@
       content="width=device-width, initial-scale=1, viewport-fit=cover"
     />
     <title>跳繩計算</title>
-    <link rel="stylesheet" href="style.css?v=20261227-14" />
+    <link rel="stylesheet" href="style.css?v=20261228-1" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link
       href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;600;700&display=swap"
@@ -39,6 +39,43 @@
 
     <main>
       <section id="panel-quiz" class="panel active">
+        <div class="card card-one-click-home">
+          <h2>一鍵分析</h2>
+          <p class="muted one-click-lead">
+            選影片後自動在本機逐格判定，<strong>只算右腳</strong>；不需再按「開始分析」、不需下載、不需上傳伺服器。
+          </p>
+          <button type="button" class="btn btn-primary btn-one-click-hero" id="btnQuizOneClick">
+            一鍵分析：選影片直接判定右腳
+          </button>
+          <input
+            type="file"
+            id="inputQuizOneClickVideo"
+            accept="video/*"
+            class="hidden"
+          />
+          <p class="muted one-click-footnote">
+            也可先「開啟攝影機測驗」；測驗結束後結果區最上方有<strong>一鍵分析</strong>可直接判定保留錄影。
+          </p>
+        </div>
+
+        <div class="card card-judgment-guide">
+          <h2>三種判定與 Muse 按鍵在哪？</h2>
+          <p class="muted judgment-guide-lead">
+            攝影測完或選影片分析後，請在<strong>結果區</strong>（同一頁往下捲）依序找到：
+          </p>
+          <ul class="judgment-guide-list">
+            <li>
+              <strong>一鍵分析／逐格判定</strong>：本機慢速 30fps 取樣，只顯示右腳次數
+            </li>
+            <li>
+              <strong>上傳 Muse 判定</strong>：下載影片與診斷 JSON，手動傳到 Muse 對話
+            </li>
+            <li>
+              <strong>上傳 Muse 修訂</strong>：三種次數差異大時，打包請 Muse 修訂規則
+            </li>
+          </ul>
+        </div>
+
         <div class="card">
           <h2>測驗設定</h2>
           <p class="muted">僅計算並顯示右腳成功次數；左腳不計分、畫面不顯示。</p>
@@ -189,6 +226,17 @@
               <p class="triple-judgment-col" id="examMuseJudgment">Muse判定：待傳送</p>
             </div>
           </div>
+          <button
+            type="button"
+            class="btn btn-primary btn-one-click-exam"
+            id="btnExamOneClickAnalysis"
+            disabled
+          >
+            一鍵分析（逐格判定右腳）
+          </button>
+          <p class="muted judgment-btn-hint exam-one-click-hint" id="examOneClickHint">
+            測驗結束且保留錄影後可按；自動慢速 30fps 取樣，只算右腳。
+          </p>
           <p
             class="judgment-discrepancy-notice judgment-discrepancy-info"
             id="examJudgmentDiscrepancyNotice"
@@ -197,7 +245,7 @@
             完成逐格判定後可比較即時與逐格；若再完成 Muse 對照，差距大時建議「上傳 Muse 修訂」。
           </p>
           <div class="judgment-actions-card">
-            <button type="button" class="btn btn-primary" id="btnExamFrameJudgment" disabled>
+            <button type="button" class="btn btn-secondary" id="btnExamFrameJudgment" disabled>
               逐格判定
             </button>
             <p class="muted judgment-btn-hint" id="examFrameJudgmentHint">
@@ -324,6 +372,17 @@
           </p>
           <label for="videoFile">選擇 mp4 / mov / webm</label>
           <input type="file" id="videoFile" accept="video/mp4,video/quicktime,video/webm,video/*" />
+          <button
+            type="button"
+            class="btn btn-primary btn-one-click-video"
+            id="btnVideoOneClickAnalyze"
+            disabled
+          >
+            一鍵分析：開始逐格判定右腳
+          </button>
+          <p class="muted one-click-video-note" id="videoOneClickNote">
+            選好影片後會<strong>自動開始</strong>本機逐格分析（預設整支影片）；亦可調整下方進階選項後再按此鈕。
+          </p>
           <label for="videoStartSec">分析起點（秒，可略過＝0）</label>
           <input type="number" id="videoStartSec" min="0" step="0.1" value="0" />
           <label class="checkbox-row">
@@ -339,8 +398,8 @@
             <option value="270">逆時針 90°</option>
           </select>
           <p id="rotationHint" class="status"></p>
-          <button type="button" class="btn btn-primary" id="btnAnalyzeVideo" disabled>
-            開始分析
+          <button type="button" class="btn btn-secondary" id="btnAnalyzeVideo" disabled>
+            重新分析（套用目前進階設定）
           </button>
           <p class="muted" id="videoSampleSlowNotice">逐格分析較慢，30 秒影片約需 1 分鐘，請勿離開頁面。</p>
           <div class="progress-bar"><i id="videoProgress"></i></div>
@@ -386,7 +445,7 @@
               逐格判定
             </button>
             <p class="muted judgment-btn-hint" id="videoFrameJudgmentHint">
-              已選影片後可按（或先用上方「開始分析」）。慢速 30fps 取樣，30 秒影片約需 1 分鐘。
+              與上方一鍵分析相同；選片後會自動開始。慢速 30fps 取樣，30 秒影片約需 1 分鐘。
             </p>
             <button type="button" class="btn btn-secondary" id="btnVideoMuseJudgment" disabled>
               上傳 Muse 判定
@@ -510,6 +569,6 @@
       <button type="button" data-panel="help">使用說明</button>
     </nav>
 
-    <script type="module" src="app.js?v=20261227-14"></script>
+    <script type="module" src="app.js?v=20261228-1"></script>
   </body>
 </html>

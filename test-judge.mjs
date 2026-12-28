@@ -55,6 +55,10 @@ import {
   assessJudgmentDiscrepancy,
   formatJudgmentDiscrepancyNotice,
   JUDGMENT_DISCREPANCY_MIN_ABS,
+  ONE_CLICK_ANALYSIS_ENTRY,
+  shouldAutoStartVideoAnalysisOnFileSelected,
+  canRunOneClickExamFrameAnalysis,
+  resolveOneClickExamPrimaryButtonLabel,
 } from './judge.js';
 
 function assert(cond, msg) {
@@ -1513,7 +1517,7 @@ function testTripleJudgmentDisplayStates() {
     '無逐格則即時'
   );
   const payload = buildMuseDiagnosticPayload({
-    appVersion: '20261227-14',
+    appVersion: '20261228-1',
     durationSec: 30,
     instantRight: 39,
     frameRight: null,
@@ -1523,6 +1527,71 @@ function testTripleJudgmentDisplayStates() {
   assert(payload.schema === 'jumprope-muse-diagnostic-v1', 'Muse 診斷 schema');
   assert(payload.scores.instantRight === 39, '診斷含即時右腳');
   console.log('OK 三種判定狀態與顯示文案');
+}
+
+function testOneClickAnalysisFlow() {
+  assert(
+    shouldAutoStartVideoAnalysisOnFileSelected(ONE_CLICK_ANALYSIS_ENTRY.QUIZ_HOME),
+    '首頁選片應自動分析'
+  );
+  assert(
+    shouldAutoStartVideoAnalysisOnFileSelected(ONE_CLICK_ANALYSIS_ENTRY.VIDEO_FILE_INPUT),
+    '影片頁選片應自動分析'
+  );
+  assert(
+    shouldAutoStartVideoAnalysisOnFileSelected(ONE_CLICK_ANALYSIS_ENTRY.CAPTURE_BACKUP),
+    '錄影備援應自動分析'
+  );
+  assert(
+    !shouldAutoStartVideoAnalysisOnFileSelected(ONE_CLICK_ANALYSIS_ENTRY.EXAM_RESULT),
+    '測驗結果入口不應走選片自動分析'
+  );
+
+  assert(
+    canRunOneClickExamFrameAnalysis({
+      hasRecording: true,
+      frameState: FRAME_JUDGMENT_STATE.READY,
+      analyzing: false,
+    }),
+    '有錄影就緒可按一鍵分析'
+  );
+  assert(
+    !canRunOneClickExamFrameAnalysis({
+      hasRecording: false,
+      frameState: FRAME_JUDGMENT_STATE.READY,
+      analyzing: false,
+    }),
+    '無錄影不可按'
+  );
+  assert(
+    !canRunOneClickExamFrameAnalysis({
+      hasRecording: true,
+      frameState: FRAME_JUDGMENT_STATE.ANALYZING,
+      analyzing: true,
+    }),
+    '分析中不可重複觸發'
+  );
+
+  assert(
+    resolveOneClickExamPrimaryButtonLabel({
+      frameState: FRAME_JUDGMENT_STATE.READY,
+    }) === '一鍵分析（逐格判定右腳）',
+    '預設主按鈕文案'
+  );
+  assert(
+    resolveOneClickExamPrimaryButtonLabel({
+      frameState: FRAME_JUDGMENT_STATE.DONE,
+    }).includes('重新'),
+    '完成後可重新一鍵分析'
+  );
+  assert(
+    resolveOneClickExamPrimaryButtonLabel({
+      frameState: FRAME_JUDGMENT_STATE.ANALYZING,
+      analyzing: true,
+    }).includes('進行中'),
+    '分析中按鈕狀態'
+  );
+  console.log('OK 一鍵分析流程狀態');
 }
 
 function testJudgmentDiscrepancyThresholds() {
@@ -1576,7 +1645,7 @@ function testJudgmentDiscrepancyThresholds() {
 
 function testMuseRevisionPayloadScores() {
   const revision = buildMuseRevisionPayload({
-    appVersion: '20261227-14',
+    appVersion: '20261228-1',
     durationSec: 30,
     instantRight: 39,
     frameRight: 45,
@@ -1733,6 +1802,7 @@ function run() {
   testExamPostRecordFlowStates();
   testOfficialScoreOverridesInstant();
   testTripleJudgmentDisplayStates();
+  testOneClickAnalysisFlow();
   testJudgmentDiscrepancyThresholds();
   testMuseRevisionPayloadScores();
   testOverlayUiRightFootOnly();

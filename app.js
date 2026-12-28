@@ -44,7 +44,11 @@ import {
   buildMuseRevisionPayload,
   assessJudgmentDiscrepancy,
   formatJudgmentDiscrepancyNotice,
-} from './judge.js?v=20261227-14';
+  ONE_CLICK_ANALYSIS_ENTRY,
+  shouldAutoStartVideoAnalysisOnFileSelected,
+  canRunOneClickExamFrameAnalysis,
+  resolveOneClickExamPrimaryButtonLabel,
+} from './judge.js?v=20261228-1';
 
 const STORAGE_SENS = 'jumprope-sensitivity-v1';
 const STORAGE_RECORDS = 'jumprope-records-v1';
@@ -240,6 +244,7 @@ const state = {
   events: [],
   lastResult: null,
   videoFile: null,
+  videoAnalyzeInFlight: false,
   analyzeVideoObjectUrl: null,
   rotation: 'auto',
   detectedRotation: 0,
@@ -1962,27 +1967,48 @@ function applyExamTripleJudgmentUi() {
   const hiddenResult = $('resultRight');
   if (hiddenResult) hiddenResult.textContent = String(persistRight);
 
+  const oneClickBtn = $('btnExamOneClickAnalysis');
+  const oneClickHint = $('examOneClickHint');
   const frameBtn = $('btnExamFrameJudgment');
   const frameHint = $('examFrameJudgmentHint');
   const analyzing = frameState === FRAME_JUDGMENT_STATE.ANALYZING;
-  const canRun =
-    examHasRecordingBlob() &&
-    canTriggerFrameJudgment(frameState) &&
-    !state.examPostRecordAnalyzing;
+  const canRun = canRunOneClickExamFrameAnalysis({
+    hasRecording: examHasRecordingBlob(),
+    frameState,
+    analyzing: state.examPostRecordAnalyzing,
+  });
+  if (oneClickBtn) {
+    oneClickBtn.disabled = !canRun || analyzing;
+    oneClickBtn.textContent = resolveOneClickExamPrimaryButtonLabel({
+      frameState,
+      analyzing,
+    });
+  }
+  if (oneClickHint) {
+    if (!examHasRecordingBlob()) {
+      oneClickHint.textContent =
+        '目前無錄影檔，無法一鍵分析。若 MediaRecorder 不支援，仍可看即時判定結果。';
+    } else if (analyzing) {
+      oneClickHint.textContent = '一鍵分析進行中，請勿離開頁面…';
+    } else {
+      oneClickHint.textContent =
+        '測驗結束且保留錄影後可按；自動慢速 30fps 取樣，只算右腳。';
+    }
+  }
   if (frameBtn) {
     frameBtn.disabled = !canRun || analyzing;
     frameBtn.textContent =
-      frameState === FRAME_JUDGMENT_STATE.DONE ? '重新逐格判定' : '逐格判定';
+      frameState === FRAME_JUDGMENT_STATE.DONE ? '重新逐格判定' : '逐格判定（同上方一鍵分析）';
   }
   if (frameHint) {
     if (!examHasRecordingBlob()) {
       frameHint.textContent =
-        '目前無錄影檔，無法逐格判定。若 MediaRecorder 不支援，仍可看即時判定結果。';
+        '與一鍵分析相同流程；無錄影時無法使用。';
     } else if (analyzing) {
       frameHint.textContent = '逐格分析進行中，請勿離開頁面…';
     } else {
       frameHint.textContent =
-        '測驗結束且保留錄影後可按。以慢速 30fps 取樣分析，30 秒影片約需 1 分鐘，請勿離開頁面。';
+        '與上方一鍵分析相同。以慢速 30fps 取樣，30 秒影片約需 1 分鐘。';
     }
   }
 
@@ -2108,15 +2134,27 @@ function applyVideoTripleJudgmentUi() {
   if (hiddenResult && state.videoFrameJudgmentRight != null) {
     hiddenResult.textContent = String(state.videoFrameJudgmentRight);
   }
+  const oneClickBtn = $('btnVideoOneClickAnalyze');
   const frameBtn = $('btnVideoFrameJudgment');
   const museBtn = $('btnVideoMuseJudgment');
+  const analyzeBtn = $('btnAnalyzeVideo');
   const hasVideo = !!state.videoFile;
-  if (frameBtn) frameBtn.disabled = !hasVideo;
+  const busy = state.videoAnalyzeInFlight;
+  if (oneClickBtn) {
+    oneClickBtn.disabled = !hasVideo || busy;
+    oneClickBtn.textContent = busy
+      ? '一鍵分析進行中…'
+      : state.videoFrameJudgmentRight != null
+        ? '重新一鍵分析：逐格判定右腳'
+        : '一鍵分析：開始逐格判定右腳';
+  }
+  if (analyzeBtn) analyzeBtn.disabled = !hasVideo || busy;
+  if (frameBtn) frameBtn.disabled = !hasVideo || busy;
   if (museBtn) museBtn.disabled = !hasVideo || state.videoFrameJudgmentRight == null;
   const museHint = $('videoMuseJudgmentHint');
   if (museHint && state.videoFrameJudgmentRight == null && hasVideo) {
     museHint.textContent =
-      '請先完成逐格分析（「開始分析」或「逐格判定」）後，再下載診斷檔傳至 Muse。約 5–10 分鐘回覆。';
+      '請先完成一鍵分析／逐格判定後，再下載診斷檔傳至 Muse。約 5–10 分鐘回覆。';
   } else if (museHint) {
     museHint.textContent =
       '按下後下載影片與診斷檔，傳到 Muse 對話即可判定，約 5–10 分鐘回覆。';
@@ -4242,11 +4280,66 @@ function renderAnalyzeMeta(meta) {
   el.textContent = `分析時間範圍 ${meta.rangeLabel} · 取樣 ${meta.sampleCount} 格 · 成功 ${meta.successCount} 格 · 實際約 ${meta.fps.toFixed(1)} fps · ${meta.method}`;
 }
 
+function resetVideoJudgmentStateForNewFile() {
+  state.videoFrameJudgmentRight = null;
+  state.videoMuseState = MUSE_JUDGMENT_STATE.PENDING;
+  state.videoMuseRight = null;
+  $('videoMuseGuide')?.classList.add('hidden');
+  $('videoMuseRevisionGuide')?.classList.add('hidden');
+  const videoRevManual = $('videoRevisionManualRight');
+  if (videoRevManual) videoRevManual.value = '';
+  $('resultCard')?.classList.add('hidden');
+}
+
+function onUserSelectedVideoFile(file, entry = ONE_CLICK_ANALYSIS_ENTRY.VIDEO_FILE_INPUT) {
+  state.videoFile = file || null;
+  if (!state.videoFile) {
+    applyVideoTripleJudgmentUi();
+    return;
+  }
+  resetVideoJudgmentStateForNewFile();
+  $('btnAnalyzeVideo').disabled = false;
+  applyVideoTripleJudgmentUi();
+  revokeAnalyzeVideoObjectUrl();
+  if (shouldAutoStartVideoAnalysisOnFileSelected(entry)) {
+    if (entry === ONE_CLICK_ANALYSIS_ENTRY.QUIZ_HOME) {
+      showPanel('video');
+    }
+    void analyzeVideoFile({
+      captureBackup: entry === ONE_CLICK_ANALYSIS_ENTRY.CAPTURE_BACKUP,
+    });
+  }
+}
+
+function triggerExamOneClickFrameAnalysis() {
+  if (!examHasRecordingBlob()) return;
+  const frameState = getExamFrameJudgmentState();
+  if (
+    !canRunOneClickExamFrameAnalysis({
+      hasRecording: true,
+      frameState,
+      analyzing: state.examPostRecordAnalyzing,
+    })
+  ) {
+    return;
+  }
+  const stopSec = state.examCountingStopSec ?? state.durationSec;
+  void runExamRecordingOfficialAnalysis(
+    state.examRecordingBlob,
+    state.lastResult,
+    stopSec,
+    'complete'
+  );
+}
+
 async function analyzeVideoFile({ captureBackup = false } = {}) {
   const video = $('analyzeVideo');
   const status = $('videoAnalyzeStatus');
   const prog = $('videoProgress');
   if (!state.videoFile) return;
+  if (state.videoAnalyzeInFlight) return;
+  state.videoAnalyzeInFlight = true;
+  applyVideoTripleJudgmentUi();
   showPanel('video');
   $('videoPreviewWrap').classList.remove('hidden');
   prepareAnalyzeVideoForNewRun(video);
@@ -4426,7 +4519,9 @@ async function analyzeVideoFile({ captureBackup = false } = {}) {
     prepareAnalyzeVideoForNewRun(video);
     resetReplayOverlayDom(video);
   } finally {
-    $('btnAnalyzeVideo').disabled = false;
+    state.videoAnalyzeInFlight = false;
+    applyVideoTripleJudgmentUi();
+    if (state.videoFile) $('btnAnalyzeVideo').disabled = false;
   }
 }
 
@@ -4494,27 +4589,39 @@ function bindUi() {
     downloadBlob(state.examRecordingBlob, name);
   };
 
+  $('btnQuizOneClick')?.addEventListener('click', () => {
+    $('inputQuizOneClickVideo')?.click();
+  });
+  $('inputQuizOneClickVideo')?.addEventListener('change', (e) => {
+    const file = e.target.files?.[0] || null;
+    e.target.value = '';
+    if (file) {
+      $('videoFile').value = '';
+      onUserSelectedVideoFile(file, ONE_CLICK_ANALYSIS_ENTRY.QUIZ_HOME);
+    }
+  });
+
   $('videoFile').addEventListener('change', (e) => {
-    state.videoFile = e.target.files?.[0] || null;
-    state.videoFrameJudgmentRight = null;
-    state.videoMuseState = MUSE_JUDGMENT_STATE.PENDING;
-    state.videoMuseRight = null;
-    $('videoMuseGuide')?.classList.add('hidden');
-    $('videoMuseRevisionGuide')?.classList.add('hidden');
-    const videoRevManual = $('videoRevisionManualRight');
-    if (videoRevManual) videoRevManual.value = '';
-    $('btnAnalyzeVideo').disabled = !state.videoFile;
-    applyVideoTripleJudgmentUi();
-    if (state.videoFile) revokeAnalyzeVideoObjectUrl();
+    onUserSelectedVideoFile(
+      e.target.files?.[0] || null,
+      ONE_CLICK_ANALYSIS_ENTRY.VIDEO_FILE_INPUT
+    );
   });
 
   $('inputCaptureVideo').addEventListener('change', (e) => {
-    state.videoFile = e.target.files?.[0] || null;
-    if (state.videoFile) {
+    const file = e.target.files?.[0] || null;
+    e.target.value = '';
+    if (file) {
       $('videoFile').value = '';
-      $('btnAnalyzeVideo').disabled = false;
-      analyzeVideoFile({ captureBackup: true });
+      onUserSelectedVideoFile(file, ONE_CLICK_ANALYSIS_ENTRY.CAPTURE_BACKUP);
     }
+  });
+
+  $('btnVideoOneClickAnalyze')?.addEventListener('click', () => {
+    if (!state.videoFile) return;
+    void analyzeVideoFile({
+      captureBackup: false,
+    });
   });
 
   $('rotationSelect').addEventListener('change', () => {
@@ -4557,15 +4664,11 @@ function bindUi() {
   $('btnExportJson').onclick = () => exportDiagnostics('json');
   $('btnExportCsv').onclick = () => exportDiagnostics('csv');
 
+  $('btnExamOneClickAnalysis')?.addEventListener('click', () => {
+    triggerExamOneClickFrameAnalysis();
+  });
   $('btnExamFrameJudgment')?.addEventListener('click', () => {
-    if (!examHasRecordingBlob()) return;
-    const stopSec = state.examCountingStopSec ?? state.durationSec;
-    void runExamRecordingOfficialAnalysis(
-      state.examRecordingBlob,
-      state.lastResult,
-      stopSec,
-      'complete'
-    );
+    triggerExamOneClickFrameAnalysis();
   });
   $('btnExamMuseJudgment')?.addEventListener('click', () => {
     void runMuseJudgmentPrepare('exam');
